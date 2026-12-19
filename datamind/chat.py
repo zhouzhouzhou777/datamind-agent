@@ -4,7 +4,7 @@ import asyncio
 import json
 import math
 
-from .agent_tools import MAX_CONCURRENCY, TOOLS, execute_tool
+from .agent_tools import MAX_CONCURRENCY, REGISTRY, TOOLS, execute_tool, tool_definitions
 from .messages import add_message
 
 MAX_STEPS = 5
@@ -41,7 +41,7 @@ def call_signature(call):
     return function["name"], arguments
 
 
-async def run_tools(calls, *, max_concurrency=MAX_CONCURRENCY, timeout=TOOL_TIMEOUT):
+async def run_tools(calls, *, registry=REGISTRY, max_concurrency=MAX_CONCURRENCY, timeout=TOOL_TIMEOUT):
     """并发执行同一批独立调用，按模型发出的顺序返回 tool 消息。"""
     if type(max_concurrency) is not int or max_concurrency < 1:
         raise ValueError("并发数必须为正整数。")
@@ -55,7 +55,7 @@ async def run_tools(calls, *, max_concurrency=MAX_CONCURRENCY, timeout=TOOL_TIME
             # 拿到执行名额再开始计时，排队不会消耗工具的超时额度。
             try:
                 result = await asyncio.wait_for(
-                    execute_tool(function["name"], function["arguments"]),
+                    execute_tool(function["name"], function["arguments"], registry=registry),
                     timeout=timeout,
                 )
             except TimeoutError:
@@ -68,16 +68,17 @@ async def run_tools(calls, *, max_concurrency=MAX_CONCURRENCY, timeout=TOOL_TIME
     return await asyncio.gather(*(run_one(call) for call in calls))
 
 
-async def stream_reply(client, model, messages, *, max_steps=MAX_STEPS):
+async def stream_reply(client, model, messages, *, registry=REGISTRY, max_steps=MAX_STEPS):
     """模型决定要不要使用工具，程序控制最多请求模型多少次。"""
     request = messages.copy()
+    tools = TOOLS if registry is REGISTRY else tool_definitions(registry)
     previous_batch = None
 
     for step in range(1, max_steps + 1):
         stream = await client.chat.completions.create(
             model=model,
             messages=request,
-            tools=TOOLS,
+            tools=tools,
             stream=True,
             extra_body={"thinking": {"type": "disabled"}},
         )
@@ -119,7 +120,7 @@ async def stream_reply(client, model, messages, *, max_steps=MAX_STEPS):
 
         # 先保存模型发出的整批调用，然后为每个 id 追加一条执行结果。
         request.append({"role": "assistant", "content": content, "tool_calls": calls})
-        request.extend(await run_tools(calls))
+        request.extend(await run_tools(calls, registry=registry))
         if content:
             yield "\n"
 

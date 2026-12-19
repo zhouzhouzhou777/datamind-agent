@@ -14,6 +14,8 @@ __pycache__/
 
 # 本地数据和运行结果
 data/
+*.csv
+!examples/sales.csv
 uploads/
 outputs/
 *.log

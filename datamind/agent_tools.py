@@ -7,8 +7,11 @@ import math
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from functools import partial
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from .csv_analysis import CsvError
 
 MAX_CONCURRENCY = 3
 # 超时不会终止已经运行的同步函数，固定线程数可以限制它们占用的资源。
@@ -30,6 +33,16 @@ class AverageArgs(ToolArgs):
 
 class CalculateMaxArgs(ToolArgs):
     numbers: list[int | float] = Field(min_length=1)
+
+
+class AggregateArgs(ToolArgs):
+    column: str = Field(min_length=1, max_length=64, description="待统计的列名，必须与表头一致")
+    operation: Literal["sum", "mean", "min", "max", "count"]
+    filters: dict[str, str] = Field(
+        default_factory=dict, max_length=8,
+        description='列名到文本值的映射，例如 {"月份":"5月"}，多个条件同时满足',
+    )
+    group_by: str | None = Field(default=None, min_length=1, max_length=64, description="可选分组列名")
 
 
 def calculate_sum(a, b):
@@ -60,24 +73,38 @@ REGISTRY = {
     "calculate_max": (calculate_max, CalculateMaxArgs),
 }
 
-TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": name,
-            "description": function.__doc__,
-            "parameters": schema.model_json_schema(),
-        },
+
+def csv_registry(dataset):
+    """在当前会话绑定数据集，不改全局注册表，也不给模型传入路径的权限。"""
+    return {
+        **REGISTRY,
+        "inspect_csv": (dataset.inspect_csv, ToolArgs),
+        "aggregate_csv": (dataset.aggregate_csv, AggregateArgs),
     }
-    for name, (function, schema) in REGISTRY.items()
-]
 
 
-async def execute_tool(name, arguments):
+def tool_definitions(registry):
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": function.__doc__,
+                "parameters": schema.model_json_schema(),
+            },
+        }
+        for name, (function, schema) in registry.items()
+    ]
+
+
+TOOLS = tool_definitions(REGISTRY)
+
+
+async def execute_tool(name, arguments, *, registry=REGISTRY):
     """把结果或可供模型纠错的错误信息作为文本返回。"""
-    if name not in REGISTRY:
+    if name not in registry:
         return "错误：工具不存在，请选择已提供的工具。"
-    function, schema = REGISTRY[name]
+    function, schema = registry[name]
     try:
         kwargs = schema.model_validate_json(arguments).model_dump()
     except ValidationError:
@@ -91,6 +118,8 @@ async def execute_tool(name, arguments):
             result = await loop.run_in_executor(_SYNC_WORKERS, partial(function, **kwargs))
         if isinstance(result, str):
             return result
-        return json.dumps(result, allow_nan=False)
+        return json.dumps(result, allow_nan=False, ensure_ascii=False)
+    except CsvError as exc:
+        return f"错误：{exc}"
     except (OverflowError, ValueError):
         return "错误：计算结果超出支持的数值范围。"

@@ -1,19 +1,21 @@
 # DataMind · 数据分析 Agent
 
-**v0.2.1 · 异步流式对话与并发工具调用**　[版本记录](docs/CHANGELOG.md) · [核心代码](datamind/chat.py) · [工具定义](datamind/agent_tools.py) · [并发测试](tests/test_concurrency.py)
+**v0.3 · CSV 分析与结果复算**　[版本记录](docs/CHANGELOG.md) · [Agent 循环](datamind/chat.py) · [CSV 统计](datamind/csv_analysis.py) · [离线演示](examples/demo_csv.py)
 
-用户问“请计算 123456 + 789012”。模型选择求和工具并生成参数，Python 在本地算出 `912468`，程序把结果交回模型生成回答。当前还支持计算平均值、查找最大值、查询本机时间和多轮追问。
+> 5 月各城市销售额分别是多少？哪个城市最高，占全月多少？
 
-当前版本接收文本输入。程序退出后不保存对话。CSV 读取和计算结果校验仍在计划中。
+用 [9 笔模拟销售记录](examples/sales.csv)演示，5 月共有 5 笔，销售额合计 **120 万元**。北京 60 万元，占 50%，广州 40 万元，上海 20 万元。
+
+DataMind 是一个 Python 命令行 Agent。模型提出工具调用，Pydantic 校验参数，Pandas 在本地计算，Python 标准库逐组复算。在线对话使用 DeepSeek 的流式接口，离线演示可查看每一步的调用过程。
 
 ## 项目结构
 
 | 位置 | 内容 |
 | --- | --- |
 | [main.py](main.py) | 程序入口、命令行参数和交互 |
-| [datamind/](datamind/) | [对话循环](datamind/chat.py)、[消息管理](datamind/messages.py)、[工具注册与执行](datamind/agent_tools.py) |
-| [examples/](examples/) | [多轮对话](examples/demo_chat.py)、[工具调用](examples/demo_tools.py)和[并发对比](examples/demo_concurrency.py)三组离线演示 |
-| [tests/](tests/) | 消息、对话、流式响应和[工具测试](tests/test_tools.py) |
+| [datamind/](datamind/) | [对话循环](datamind/chat.py)、[消息管理](datamind/messages.py)、[工具注册与执行](datamind/agent_tools.py)、[CSV 读取与分析](datamind/csv_analysis.py) |
+| [examples/](examples/) | [CSV 问答](examples/demo_csv.py)、[多轮对话](examples/demo_chat.py)、[工具调用](examples/demo_tools.py)、[并发对比](examples/demo_concurrency.py) |
+| [tests/](tests/) | [CSV 统计](tests/test_csv_analysis.py)、[会话隔离](tests/test_csv_session.py)、[并发](tests/test_concurrency.py)、[流式调用](tests/test_stream.py)等离线测试 |
 | [docs/](docs/) | [迭代记录](docs/CHANGELOG.md) |
 
 ## 离线体验
@@ -24,12 +26,43 @@
 uv venv --python 3.12
 source .venv/bin/activate
 uv pip install -r requirements.txt
-python main.py --demo-tools
+python main.py --demo-csv
 ```
 
-已有项目虚拟环境时，直接运行 `.venv/bin/python main.py --demo-tools`。没有 uv 时，可分别用 `python3.12 -m venv .venv` 和 `python -m pip install -r requirements.txt` 创建环境和安装依赖。
+从旧版本升级时，在现有虚拟环境中重新安装 `requirements.txt` 以添加 Pandas。没有 uv 时，可用 `python3.12 -m venv .venv` 创建环境，激活后运行 `python -m pip install -r requirements.txt`。
 
-[工具演示](examples/demo_tools.py) 只模拟模型的流式响应。两段演示都运行实际的 Python 工具与循环。
+### 从问题到答案
+
+离线模式通过 `httpx.MockTransport` 模拟模型选工具和生成答复。SDK 解析、参数校验、并发执行、CSV 读取和统计都在本地实际运行。
+
+| 模型请求 | 工具与结果 |
+| --- | --- |
+| 1 | `inspect_csv` 返回行数、列名、推断类型、缺失数量和非空去重数量。 |
+| 2 | 两次 `aggregate_csv` 同时执行。一次按城市分组求和，一次直接计算 5 月总额。 |
+| 3 | 演示程序核对 60 + 40 + 20 与 120 是否相等，使用分组结果中的占比生成答复。 |
+
+第二步中，分组查询的参数如下。去掉 `group_by` 即可查询全月总额。
+
+```json
+{
+  "column": "销售额（万元）",
+  "operation": "sum",
+  "filters": {"月份": "5月"},
+  "group_by": "城市"
+}
+```
+
+### 数据范围与校验
+
+- 输入为逗号分隔的 UTF-8 文件，支持 BOM。上限为 5 MiB、5 万行、50 列。列名必须唯一且非空，字段数量不一致时报告行号。
+- 读取时去掉字段两端空白，保留 `001` 和 `NA` 等文本。最多 8 个等值条件用“且”组合。没有匹配行时返回提示，不会把结果记为零。
+- 支持 `sum`、`mean`、`min`、`max` 和非空计数 `count`。统计会报告匹配行数和缺失数量。缺失的分组标签保留为单独一组，分组上限为 20。
+- 工具对每组有效值复算。比如求和时比较 Pandas 结果和 `math.fsum`，不一致时返回错误。分组求和时，如果目标列无缺失、各组非负且总和大于零，还会给出保留两位小数的百分比。
+- `verified` 表示工具的统计值已通过复算。模型仍可能误解筛选条件或在最终回答里抄错数值。计算采用浮点数，适合探索性分析。
+
+### 其他离线示例
+
+运行 `python main.py --demo-tools`，观察模型调用求和工具以及程序如何处理重复请求。
 
 | 第一次请求 | 第二次请求 | 程序行为 |
 | --- | --- | --- |
@@ -76,16 +109,16 @@ cp -n .env.example .env
 
 在本地 `.env` 中填写 `DEEPSEEK_API_KEY`，保留默认模型 `deepseek-flash` 或填写可用的模型名。已设置的环境变量优先于文件。不要把密钥写入示例文件或提交到 Git。
 
-```bash
-python main.py
-```
+运行 `python main.py --csv examples/sales.csv` 进入在线表格问答。可以先问“5 月哪个城市销售额最高？”，再追问“只看电脑呢？”。运行 `python main.py` 则只启用基础计算和时间工具。
 
-每次提问会把会话历史发给 DeepSeek。调用工具后，程序也会把工具结果发给模型。一道问题可能产生多次 API 请求及相关费用，请使用适合发送给该服务的示例数据。
+**数据边界**　启动时从指定路径加载一次文件。工具参数中没有路径或代码执行入口。文件变更后需重新启动才能读到新内容。自己的 CSV 可以放在被 Git 忽略的 `data/` 目录中。
+
+**在线请求**　每轮会把会话历史和工具结果发给 DeepSeek，可能产生多次请求及相关费用。列名、分组值、统计结果都可能包含敏感信息，例如按姓名分组时会返回姓名。仅使用适合发送给该服务的数据。
 
 | 本地命令 | 行为 |
 | --- | --- |
 | `/history` | 逐行显示系统提示和已完成的问答 |
-| `/clear` | 清空本次对话，只保留初始系统提示 |
+| `/clear` | 清空问答历史，保留系统提示和本次加载的数据集 |
 | `/exit` | 结束会话 |
 
 ## 一轮对话如何运行

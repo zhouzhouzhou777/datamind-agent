@@ -126,7 +126,7 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         a_started = asyncio.Event()
         b_done = asyncio.Event()
 
-        async def execute(name, arguments):
+        async def execute(name, arguments, *, registry):
             if json.loads(arguments)["a"] == 10:
                 a_started.set()
                 await b_done.wait()
@@ -138,7 +138,7 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await self.run_tool_pair(execute), ["30", "7"])
 
     async def test_one_tool_exception_preserves_other_result(self):
-        async def execute(name, arguments):
+        async def execute(name, arguments, *, registry):
             if json.loads(arguments)["a"] == 10:
                 raise RuntimeError("模拟工具故障")
             return "7"

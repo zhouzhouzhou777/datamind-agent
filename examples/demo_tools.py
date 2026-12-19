@@ -22,13 +22,13 @@ def event(delta, finish_reason=None):
     return "data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n"
 
 
-def tool_delta(index, arguments, call_id=None):
+def tool_delta(index, arguments, call_id=None, *, name="calculate_sum"):
     """首个分片带调用 ID 和函数名，后续分片只带序号和参数片段。"""
     call = {"index": index, "function": {"arguments": arguments}}
     if call_id is not None:
         call["id"] = call_id
         call["type"] = "function"
-        call["function"]["name"] = "calculate_sum"
+        call["function"]["name"] = name
     return event({"tool_calls": [call]})
 
 
