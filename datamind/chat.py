@@ -1,12 +1,15 @@
 """一次用户提问可触发多轮模型请求，每次请求都可以流式返回。"""
 
+import asyncio
 import json
+import math
 
-from .agent_tools import TOOLS, execute_tool
+from .agent_tools import MAX_CONCURRENCY, TOOLS, execute_tool
 from .messages import add_message
 
 MAX_STEPS = 5
 MAX_CALLS_PER_STEP = 8
+TOOL_TIMEOUT = 10.0
 
 
 def collect_call(calls, delta):
@@ -38,13 +41,40 @@ def call_signature(call):
     return function["name"], arguments
 
 
-def stream_reply(client, model, messages, *, max_steps=MAX_STEPS):
+async def run_tools(calls, *, max_concurrency=MAX_CONCURRENCY, timeout=TOOL_TIMEOUT):
+    """并发执行同一批独立调用，按模型发出的顺序返回 tool 消息。"""
+    if type(max_concurrency) is not int or max_concurrency < 1:
+        raise ValueError("并发数必须为正整数。")
+    if not math.isfinite(timeout) or timeout <= 0:
+        raise ValueError("超时秒数必须为有限正数。")
+    semaphore = asyncio.Semaphore(max_concurrency)
+
+    async def run_one(call):
+        function = call["function"]
+        async with semaphore:
+            # 拿到执行名额再开始计时，排队不会消耗工具的超时额度。
+            try:
+                result = await asyncio.wait_for(
+                    execute_tool(function["name"], function["arguments"]),
+                    timeout=timeout,
+                )
+            except TimeoutError:
+                result = "错误：工具执行超时，请勿假设已获得结果。"
+            except Exception:
+                # 不将内部异常或敏感信息发给模型。任务取消仍会向上传播。
+                result = "错误：工具执行失败，请检查参数或说明缺少的数据。"
+        return {"role": "tool", "tool_call_id": call["id"], "content": result}
+
+    return await asyncio.gather(*(run_one(call) for call in calls))
+
+
+async def stream_reply(client, model, messages, *, max_steps=MAX_STEPS):
     """模型决定要不要使用工具，程序控制最多请求模型多少次。"""
     request = messages.copy()
     previous_batch = None
 
     for step in range(1, max_steps + 1):
-        stream = client.chat.completions.create(
+        stream = await client.chat.completions.create(
             model=model,
             messages=request,
             tools=TOOLS,
@@ -54,8 +84,8 @@ def stream_reply(client, model, messages, *, max_steps=MAX_STEPS):
         pending = {}
         parts = []
         finish_reason = None
-        with stream:
-            for chunk in stream:
+        async with stream:
+            async for chunk in stream:
                 if not chunk.choices:
                     continue
                 choice = chunk.choices[0]
@@ -89,22 +119,19 @@ def stream_reply(client, model, messages, *, max_steps=MAX_STEPS):
 
         # 先保存模型发出的整批调用，然后为每个 id 追加一条执行结果。
         request.append({"role": "assistant", "content": content, "tool_calls": calls})
-        for call in calls:
-            function = call["function"]
-            result = execute_tool(function["name"], function["arguments"])
-            request.append({"role": "tool", "tool_call_id": call["id"], "content": result})
+        request.extend(await run_tools(calls))
         if content:
             yield "\n"
 
 
-def chat_turn(history, question, reply):
+async def chat_turn(history, question, reply):
     """reply 接收本轮的消息列表，逐段返回回答。"""
     # 用临时列表发送请求，失败时保留上一次完整对话。
     request = history.copy()
     add_message(request, "user", question)
 
     parts = []
-    for text in reply(request):
+    async for text in reply(request):
         print(text, end="", flush=True)
         parts.append(text)
 

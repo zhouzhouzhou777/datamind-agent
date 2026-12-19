@@ -1,9 +1,10 @@
 """离线演示。用预设的模型响应驱动正式的 Agent 循环与 Python 工具。"""
 
+import asyncio
 import json
 
 import httpx
-from openai import OpenAI
+from openai import AsyncOpenAI
 
 from datamind.chat import stream_reply
 from datamind.messages import add_message, new_history
@@ -31,7 +32,7 @@ def tool_delta(index, arguments, call_id=None):
     return event({"tool_calls": [call]})
 
 
-def run_demo(repeat=False):
+async def run_demo(repeat=False):
     messages = new_history()
     add_message(messages, "user", "请计算 123456 + 789012。")
     print("提问：", messages[-1]["content"])
@@ -51,24 +52,24 @@ def run_demo(repeat=False):
         return httpx.Response(200, headers={"Content-Type": "text/event-stream"},
                               content=body + "data: [DONE]\n\n")
 
-    with OpenAI(
+    async with AsyncOpenAI(
         api_key="offline",
         base_url="https://example.invalid",
-        http_client=httpx.Client(transport=httpx.MockTransport(respond)),
+        http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
         max_retries=0,
     ) as client:
-        return "".join(stream_reply(client, "offline", messages))
+        return "".join([text async for text in stream_reply(client, "offline", messages)])
 
 
-def demo():
+async def demo():
     print("离线演示一 · 正常调用（模拟模型，本地计算）")
-    print(run_demo())
+    print(await run_demo())
     print("\n离线演示二 · 模型换了调用 ID，重复请求相同计算")
     try:
-        run_demo(repeat=True)
+        await run_demo(repeat=True)
     except RuntimeError as error:
         print(error)
 
 
 if __name__ == "__main__":
-    demo()
+    asyncio.run(demo())

@@ -1,10 +1,12 @@
 """用两轮预设问答展示上下文如何累积。"""
 
+import asyncio
+
 from datamind.chat import chat_turn
 from datamind.messages import new_history, print_history
 
 
-def demo():
+async def demo():
     print("DataMind · 离线演示｜回复为预设文本，不会发送网络请求。")
     history = new_history()
     examples = [
@@ -13,15 +15,16 @@ def demo():
         ("只看五月呢？", ["北京最高，", "60 万，高于上海的 20 万。"]),
     ]
     for question, parts in examples:
-        def replay(request):
+        async def replay(request):
             print(f"本轮请求有 {len(request)} 条消息")
             print_history(request)
             print("本轮回复 → ", end="")
-            return parts
+            for text in parts:
+                yield text
 
-        chat_turn(history, question, replay)
+        await chat_turn(history, question, replay)
         print("\n")
 
 
 if __name__ == "__main__":
-    demo()
+    asyncio.run(demo())

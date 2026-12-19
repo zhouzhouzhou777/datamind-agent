@@ -1,16 +1,18 @@
 """用本地 SSE 数据测试真实 SDK 的流式解析，无需网络和 API 密钥。"""
 
+import asyncio
 import json
 import unittest
+from unittest.mock import patch
 
 import httpx
-from openai import OpenAI
+from openai import AsyncOpenAI
 
 from datamind.chat import MAX_CALLS_PER_STEP, MAX_STEPS, stream_reply
 from examples.demo_tools import event, tool_delta
 
 
-class StreamTests(unittest.TestCase):
+class StreamTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.history = [
             {"role": "system", "content": "请简短回答。"},
@@ -19,26 +21,27 @@ class StreamTests(unittest.TestCase):
             {"role": "user", "content": "我在哪？"},
         ]
 
-    def read_stream(self, *bodies):
+    async def read_stream(self, *bodies):
         """为每次模型请求依次返回一份模拟响应，保留请求以便检查。"""
         self.requests = []
 
-        def respond(request):
+        async def respond(request):
             self.requests.append(json.loads(request.content))
             body = bodies[len(self.requests) - 1]
             return httpx.Response(
                 200, headers={"Content-Type": "text/event-stream"}, content=body
             )
 
-        with OpenAI(
+        async with AsyncOpenAI(
             api_key="test-only",
             base_url="https://example.invalid/v1",
             max_retries=0,
-            http_client=httpx.Client(transport=httpx.MockTransport(respond)),
+            http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
         ) as client:
-            return list(stream_reply(client, "test-model", self.history))
+            stream = stream_reply(client, "test-model", self.history)
+            return [text async for text in stream]
 
-    def test_sends_history_and_yields_only_text(self):
+    async def test_sends_history_and_yields_only_text(self):
         body = (
             event({"role": "assistant"})
             + event({"content": ""})
@@ -49,23 +52,23 @@ class StreamTests(unittest.TestCase):
             + "data: [DONE]\n\n"
         )
         expected = [message.copy() for message in self.history]
-        parts = self.read_stream(body)
+        parts = await self.read_stream(body)
         self.assertEqual(self.requests[0]["messages"], expected)
         self.assertIs(self.requests[0]["stream"], True)
         self.assertEqual(self.requests[0]["model"], "test-model")
         self.assertEqual(parts, ["上", "海。"])
         self.assertEqual("".join(parts), "上海。")
 
-    def test_length_limit_is_not_success(self):
+    async def test_length_limit_is_not_success(self):
         body = event({"content": "上"}) + event({}, "length") + "data: [DONE]\n\n"
         with self.assertRaises(RuntimeError):
-            self.read_stream(body)
+            await self.read_stream(body)
 
-    def test_missing_finish_reason_is_not_success(self):
+    async def test_missing_finish_reason_is_not_success(self):
         with self.assertRaises(RuntimeError):
-            self.read_stream(event({"content": "上"}))
+            await self.read_stream(event({"content": "上"}))
 
-    def test_interleaved_tool_arguments_and_results(self):
+    async def test_interleaved_tool_arguments_and_results(self):
         self.history = [{"role": "user", "content": "分别算 10+20 和 3+4。"}]
         # 第二次调用先传完。若按到达顺序拼接，两个算式就会串在一起。
         first = (
@@ -82,7 +85,7 @@ class StreamTests(unittest.TestCase):
             + event({}, "stop")
             + "data: [DONE]\n\n"
         )
-        self.assertEqual("".join(self.read_stream(first, second)), "30 和 7。")
+        self.assertEqual("".join(await self.read_stream(first, second)), "30 和 7。")
         self.assertEqual(len(self.requests), 2)
 
         messages = self.requests[1]["messages"]
@@ -101,16 +104,59 @@ class StreamTests(unittest.TestCase):
             self.assertEqual(result["tool_call_id"], call_id)
             self.assertEqual(result["content"], value)
 
-    def test_repeated_arguments_stop_even_with_new_id_and_key_order(self):
+    async def run_tool_pair(self, execute):
+        """模拟一次请求中的两个调用，读取下一次请求携带的工具结果。"""
+        self.history = [{"role": "user", "content": "分别算 10+20 和 3+4。"}]
+        first = (
+            tool_delta(0, '{"a":10,"b":20}', "call_A")
+            + tool_delta(1, '{"a":3,"b":4}', "call_B")
+            + event({}, "tool_calls")
+            + "data: [DONE]\n\n"
+        )
+        second = event({"content": "完成"}, "stop") + "data: [DONE]\n\n"
+        with patch("datamind.chat.execute_tool", new=execute):
+            parts = await asyncio.wait_for(self.read_stream(first, second), timeout=3)
+        self.assertEqual(parts, ["完成"])
+        results = self.requests[1]["messages"][-2:]
+        self.assertEqual([item["tool_call_id"] for item in results], ["call_A", "call_B"])
+        return [item["content"] for item in results]
+
+    async def test_concurrent_tools_keep_ids_when_second_finishes_first(self):
+        # B 等 A 启动，A 等 B 完成。串行执行会超时，无需按耗时猜测并发。
+        a_started = asyncio.Event()
+        b_done = asyncio.Event()
+
+        async def execute(name, arguments):
+            if json.loads(arguments)["a"] == 10:
+                a_started.set()
+                await b_done.wait()
+                return "30"
+            await a_started.wait()
+            b_done.set()
+            return "7"
+
+        self.assertEqual(await self.run_tool_pair(execute), ["30", "7"])
+
+    async def test_one_tool_exception_preserves_other_result(self):
+        async def execute(name, arguments):
+            if json.loads(arguments)["a"] == 10:
+                raise RuntimeError("模拟工具故障")
+            return "7"
+
+        failed, success = await self.run_tool_pair(execute)
+        self.assertIn("错误", failed)
+        self.assertEqual(success, "7")
+
+    async def test_repeated_arguments_stop_even_with_new_id_and_key_order(self):
         self.history = [{"role": "user", "content": "10+20 等于多少？"}]
         end = event({}, "tool_calls") + "data: [DONE]\n\n"
         first = tool_delta(0, '{"a":10,"b":20}', "call_A") + end
         second = tool_delta(0, '{"b":20, "a":10}', "call_B") + end
         with self.assertRaises(RuntimeError):
-            self.read_stream(first, second)
+            await self.read_stream(first, second)
         self.assertEqual(len(self.requests), 2)
 
-    def test_different_arguments_still_hit_step_limit(self):
+    async def test_different_arguments_still_hit_step_limit(self):
         repeated = [
             tool_delta(0, json.dumps({"a": 10, "b": i}), f"call_{i}")
             + event({}, "tool_calls")
@@ -118,10 +164,10 @@ class StreamTests(unittest.TestCase):
             for i in range(MAX_STEPS)
         ]
         with self.assertRaises(RuntimeError):
-            self.read_stream(*repeated)
+            await self.read_stream(*repeated)
         self.assertEqual(len(self.requests), MAX_STEPS)
 
-    def test_last_step_can_still_finish(self):
+    async def test_last_step_can_still_finish(self):
         bodies = [
             tool_delta(0, json.dumps({"a": 10, "b": i}), f"call_{i}")
             + event({}, "tool_calls")
@@ -129,9 +175,9 @@ class StreamTests(unittest.TestCase):
             for i in range(MAX_STEPS - 1)
         ]
         bodies.append(event({"content": "完成"}, "stop") + "data: [DONE]\n\n")
-        self.assertEqual(self.read_stream(*bodies), ["完成"])
+        self.assertEqual(await self.read_stream(*bodies), ["完成"])
 
-    def test_invalid_batch_does_not_trigger_second_request(self):
+    async def test_invalid_batch_does_not_trigger_second_request(self):
         end = event({}, "tool_calls") + "data: [DONE]\n\n"
         invalid = {
             "empty": "",
@@ -142,14 +188,14 @@ class StreamTests(unittest.TestCase):
         }
         for case, body in invalid.items():
             with self.subTest(case=case), self.assertRaises(RuntimeError):
-                self.read_stream(body + end)
+                await self.read_stream(body + end)
             self.assertEqual(len(self.requests), 1)
 
-    def test_model_can_correct_invalid_arguments(self):
+    async def test_model_can_correct_invalid_arguments(self):
         end = event({}, "tool_calls") + "data: [DONE]\n\n"
         first = tool_delta(0, '{"a":1}', "missing") + end
         second = tool_delta(0, '{"a":1,"b":2}', "fixed") + end
         final = event({"content": "3"}, "stop") + "data: [DONE]\n\n"
-        self.assertEqual(self.read_stream(first, second, final), ["3"])
+        self.assertEqual(await self.read_stream(first, second, final), ["3"])
         self.assertIn("错误", self.requests[1]["messages"][-1]["content"])
         self.assertEqual(self.requests[2]["messages"][-1]["content"], "3")

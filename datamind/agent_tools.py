@@ -1,10 +1,18 @@
 """模型能看到工具说明，只有这里登记过的 Python 函数可以执行。"""
 
+import asyncio
+import inspect
 import json
 import math
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
+from functools import partial
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+MAX_CONCURRENCY = 3
+# 超时不会终止已经运行的同步函数，固定线程数可以限制它们占用的资源。
+_SYNC_WORKERS = ThreadPoolExecutor(max_workers=MAX_CONCURRENCY, thread_name_prefix="tool")
 
 
 class ToolArgs(BaseModel):
@@ -65,18 +73,24 @@ TOOLS = [
 ]
 
 
-def execute_tool(name, arguments):
+async def execute_tool(name, arguments):
     """把结果或可供模型纠错的错误信息作为文本返回。"""
     if name not in REGISTRY:
         return "错误：工具不存在，请选择已提供的工具。"
     function, schema = REGISTRY[name]
     try:
-        args = schema.model_validate_json(arguments)
-        result = function(**args.model_dump())
+        kwargs = schema.model_validate_json(arguments).model_dump()
+    except ValidationError:
+        return "错误：请按工具定义检查 JSON、参数名、类型和取值。"
+
+    try:
+        if inspect.iscoroutinefunction(function):
+            result = await function(**kwargs)
+        else:
+            loop = asyncio.get_running_loop()
+            result = await loop.run_in_executor(_SYNC_WORKERS, partial(function, **kwargs))
         if isinstance(result, str):
             return result
         return json.dumps(result, allow_nan=False)
-    except ValidationError:
-        return "错误：请按工具定义检查 JSON、参数名、类型和取值。"
     except (OverflowError, ValueError):
         return "错误：计算结果超出支持的数值范围。"

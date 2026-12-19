@@ -1,21 +1,23 @@
-"""DataMind 的命令行入口。可用 --demo 或 --demo-tools 运行离线演示。"""
+"""DataMind 命令行入口。运行 python main.py --help 查看离线演示。"""
 
 import argparse
+import asyncio
 import os
 from pathlib import Path
 
 import httpx
 from dotenv import load_dotenv
-from openai import APIError, APIStatusError, OpenAI
+from openai import APIError, APIStatusError, AsyncOpenAI
 
 from datamind.chat import chat_turn, stream_reply
 from datamind.messages import new_history, print_history
 
 
-def interactive(reply):
+def interactive(reply, runner):
     history = new_history()
     print("输入问题开始对话。/history 查看历史，/clear 清空历史，/exit 退出。")
     while True:
+        # 在两轮之间由主线程读取输入，Ctrl+C 可以直接退出。
         question = input("你 > ").strip()
         if not question:
             continue
@@ -31,7 +33,7 @@ def interactive(reply):
 
         print("DataMind > ", end="", flush=True)
         try:
-            chat_turn(history, question, reply)
+            runner.run(chat_turn(history, question, reply))
             print()
         except APIStatusError as exc:
             hints = {
@@ -52,16 +54,22 @@ def main():
     demos = parser.add_mutually_exclusive_group()
     demos.add_argument("--demo", action="store_true", help="离线查看两轮请求和预设回答")
     demos.add_argument("--demo-tools", action="store_true", help="离线查看工具调用和重复调用检测")
+    demos.add_argument("--demo-concurrency", action="store_true", help="离线比较串行和并发工具的耗时")
     args = parser.parse_args()
     if args.demo:
         from examples.demo_chat import demo
 
-        demo()
+        asyncio.run(demo())
         return
     if args.demo_tools:
         from examples.demo_tools import demo
 
-        demo()
+        asyncio.run(demo())
+        return
+    if args.demo_concurrency:
+        from examples.demo_concurrency import demo
+
+        asyncio.run(demo())
         return
 
     load_dotenv(Path(__file__).with_name(".env"))
@@ -70,11 +78,17 @@ def main():
         raise SystemExit("请在项目的 .env 中设置 DEEPSEEK_API_KEY，或运行 python main.py --demo。")
     model = os.getenv("DEEPSEEK_MODEL", "").strip() or "deepseek-flash"
     print(f"DataMind · {model}｜每次提问会将当前会话历史发送给 DeepSeek。")
-    with OpenAI(api_key=key, base_url="https://api.deepseek.com", timeout=60, max_retries=0) as client:
+    # 所有问题复用同一个事件循环和 HTTP 连接池。
+    with asyncio.Runner() as runner:
+        client = AsyncOpenAI(api_key=key, base_url="https://api.deepseek.com", timeout=60, max_retries=0)
+
         def reply(messages):
             return stream_reply(client, model, messages)
 
-        interactive(reply)
+        try:
+            interactive(reply, runner)
+        finally:
+            runner.run(client.close())
 
 
 if __name__ == "__main__":
