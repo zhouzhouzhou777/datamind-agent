@@ -1,10 +1,20 @@
 # DataMind · 数据分析 Agent
 
-**v0.2 · 流式工具调用与 Agent 循环**　[版本记录](CHANGELOG.md) · [核心代码](chat.py) · [工具定义](agent_tools.py) · [流式测试](test_stream.py)
+**v0.2 · 流式工具调用与 Agent 循环**　[版本记录](docs/CHANGELOG.md) · [核心代码](datamind/chat.py) · [工具定义](datamind/agent_tools.py) · [流式测试](tests/test_stream.py)
 
 用户问“请计算 123456 + 789012”。模型选择求和工具并生成参数，Python 在本地算出 `912468`，程序把结果交回模型生成回答。当前还支持计算平均值、查询本机时间和多轮追问。
 
 当前版本接收文本输入。程序退出后不保存对话。CSV 读取和计算结果校验仍在计划中。
+
+## 项目结构
+
+| 位置 | 内容 |
+| --- | --- |
+| [main.py](main.py) | 程序入口、命令行参数和交互 |
+| [datamind/](datamind/) | [对话循环](datamind/chat.py)、[消息管理](datamind/messages.py)、[工具注册与执行](datamind/agent_tools.py) |
+| [examples/](examples/) | [多轮对话](examples/demo_chat.py)和[工具调用](examples/demo_tools.py)两组离线演示 |
+| [tests/](tests/) | 消息、对话、流式响应和[工具测试](tests/test_tools.py) |
+| [docs/](docs/) | [迭代记录](docs/CHANGELOG.md) |
 
 ## 离线体验
 
@@ -14,19 +24,19 @@
 uv venv --python 3.12
 source .venv/bin/activate
 uv pip install -r requirements.txt
-python demo_tools.py
+python main.py --demo-tools
 ```
 
-已有项目虚拟环境时，直接运行 `.venv/bin/python demo_tools.py`。没有 uv 时，可分别用 `python3.12 -m venv .venv` 和 `python -m pip install -r requirements.txt` 创建环境和安装依赖。
+已有项目虚拟环境时，直接运行 `.venv/bin/python main.py --demo-tools`。没有 uv 时，可分别用 `python3.12 -m venv .venv` 和 `python -m pip install -r requirements.txt` 创建环境和安装依赖。
 
-[工具演示](demo_tools.py) 只模拟模型的流式响应。两段演示都运行实际的 Python 工具与循环。
+[工具演示](examples/demo_tools.py) 只模拟模型的流式响应。两段演示都运行实际的 Python 工具与循环。
 
 | 第一次请求 | 第二次请求 | 程序行为 |
 | --- | --- | --- |
 | 调用求和工具 | 返回 `stop` 和正文 | 显示计算结果，结束本次提问 |
 | 调用求和工具 | 用新 ID 重复相同计算 | 在第二次执行工具前停止，提示重复调用 |
 
-运行 `python main.py --demo` 可另看 v0.1 的预设对话，观察前一轮的问答如何进入下一轮请求。
+运行 `python main.py --demo` 可查看预设的两轮对话，观察前一轮的问答如何进入下一轮请求。
 
 | 轮次 | 问题 | 请求里的角色顺序 | 预设回答 |
 | --- | --- | --- | --- |
@@ -57,15 +67,15 @@ python main.py
 
 ## 一轮对话如何运行
 
-1. [messages.py](messages.py) 的 `new_history()` 为每个会话新建一份消息列表。使用列表能保留同一个角色的多次发言。
-2. [chat.py](chat.py) 的 `chat_turn()` 复制历史列表，再把本轮问题追加到副本。此处只追加新消息，不修改旧字典，所以浅拷贝就够了。
+1. [messages.py](datamind/messages.py) 的 `new_history()` 为每个会话新建一份消息列表。使用列表能保留同一个角色的多次发言。
+2. [chat.py](datamind/chat.py) 的 `chat_turn()` 复制历史列表，再把本轮问题追加到副本。此处只追加新消息，不修改旧字典，所以浅拷贝就够了。
 3. [main.py](main.py) 把在线的 `stream_reply()` 或离线的预设回复传给 `chat_turn()`。在线时，SDK 逐个读取流式事件，`yield` 将正文片段交给外层循环立即打印。
 4. 收到 `tool_calls` 时，程序按 `index` 拼好每次调用的参数，再按工具名查找本地函数。参数校验失败时会把错误交给模型，允许它修改参数。每个结果通过 `tool_call_id` 对应到原调用。
 5. 收到 `stop` 且正文有效时，才把问题和本轮显示的回答写入会话。工具消息只在当前问题的临时上下文中保存。连接中断或触发限制时，本轮不会写入历史。
 
 ### 循环何时停止
 
-模型可以主动给出最终回答。程序另外设置三项限制，常量与判断都在 [chat.py](chat.py)。
+模型可以主动给出最终回答。程序另外设置三项限制，常量与判断都在 [chat.py](datamind/chat.py)。
 
 - 每个问题最多请求模型 5 次。第 5 次仍然可以正常回答，如果还要求调用工具，程序会直接停止。
 - 单次回复最多包含 8 个工具调用。超出时整批不执行。
@@ -79,4 +89,4 @@ python main.py
 python -m unittest -v
 ```
 
-所有测试都在本地运行。[消息测试](test_messages.py)验证顺序和会话隔离，[对话测试](test_chat.py)验证第二轮的请求内容及失败处理，[流式测试](test_stream.py)让真实 SDK 读取模拟的 SSE 数据。测试无需联网，不验证真实密钥、服务可用性或模型的计算准确率。
+所有测试都在本地运行。[消息测试](tests/test_messages.py)验证顺序和会话隔离，[对话测试](tests/test_chat.py)验证第二轮的请求内容及失败处理，[流式测试](tests/test_stream.py)让真实 SDK 读取模拟的 SSE 数据。测试无需联网，不验证真实密钥、服务可用性或模型的计算准确率。

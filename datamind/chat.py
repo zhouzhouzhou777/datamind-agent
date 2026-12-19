@@ -2,8 +2,8 @@
 
 import json
 
-from agent_tools import TOOLS, execute_tool
-from messages import add_message
+from .agent_tools import TOOLS, execute_tool
+from .messages import add_message
 
 MAX_STEPS = 5
 MAX_CALLS_PER_STEP = 8

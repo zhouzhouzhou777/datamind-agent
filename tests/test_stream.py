@@ -6,8 +6,8 @@ import unittest
 import httpx
 from openai import OpenAI
 
-from chat import MAX_CALLS_PER_STEP, MAX_STEPS, stream_reply
-from demo_tools import event, tool_delta
+from datamind.chat import MAX_CALLS_PER_STEP, MAX_STEPS, stream_reply
+from examples.demo_tools import event, tool_delta
 
 
 class StreamTests(unittest.TestCase):

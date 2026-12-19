@@ -1,5 +1,10 @@
 # 迭代记录
 
+## 目录整理
+
+- 将核心代码、离线示例和测试分别放入 `datamind/`、`examples/`、`tests/`。
+- 从项目根目录运行 `python main.py --demo-tools` 查看工具演示，`python main.py --demo` 查看多轮对话。在线入口仍为 `python main.py`。
+
 ## v0.2 · 工具调用与循环控制
 
 上一版只接受以 `stop` 结束的文本。加入工具后，模型可能先以 `tool_calls` 结束本次响应，等待 Python 提供计算结果。
@@ -9,7 +14,7 @@
 - 每个问题最多请求模型 5 次，每个响应最多 8 个调用。连续两批调用完全相同时提前退出。
 - 增加离线工具演示和测试，覆盖交错分片、参数纠正、重复调用及最后一次请求正常结束等情况。
 
-运行 `python demo_tools.py` 对比正常返回与重复调用。运行 `python -m unittest -v` 复现离线测试。
+运行 `python main.py --demo-tools` 对比正常返回与重复调用。运行 `python -m unittest -v` 复现离线测试。
 
 ## v0.1 · DeepSeek 多轮对话与流式输出
 

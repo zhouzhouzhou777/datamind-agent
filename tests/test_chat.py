@@ -5,9 +5,9 @@ from contextlib import redirect_stdout
 from io import StringIO
 from unittest.mock import Mock, patch
 
-from chat import chat_turn
+from datamind.chat import chat_turn
+from datamind.messages import new_history
 from main import interactive
-from messages import new_history
 
 
 class ChatTests(unittest.TestCase):

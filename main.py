@@ -1,4 +1,4 @@
-"""命令行入口。运行 python main.py --demo 可离线体验两轮对话。"""
+"""DataMind 的命令行入口。可用 --demo 或 --demo-tools 运行离线演示。"""
 
 import argparse
 import os
@@ -8,27 +8,8 @@ import httpx
 from dotenv import load_dotenv
 from openai import APIError, APIStatusError, OpenAI
 
-from chat import chat_turn, stream_reply
-from messages import new_history, print_history
-
-
-def demo():
-    print("DataMind · 离线演示｜回复为预设文本，不会发送网络请求。")
-    history = new_history()
-    examples = [
-        ("4 月上海 80 万，5 月上海 20 万、北京 60 万。合计哪个城市最高？",
-         ["上海最高，", "合计 80 + 20 = 100 万。"]),
-        ("只看五月呢？", ["北京最高，", "60 万，高于上海的 20 万。"]),
-    ]
-    for question, parts in examples:
-        def replay(request):
-            print(f"本轮请求有 {len(request)} 条消息")
-            print_history(request)
-            print("本轮回复 → ", end="")
-            return parts
-
-        chat_turn(history, question, replay)
-        print("\n")
+from datamind.chat import chat_turn, stream_reply
+from datamind.messages import new_history, print_history
 
 
 def interactive(reply):
@@ -68,8 +49,18 @@ def interactive(reply):
 
 def main():
     parser = argparse.ArgumentParser(description="DataMind 多轮对话")
-    parser.add_argument("--demo", action="store_true", help="离线查看两轮请求和预设回答")
-    if parser.parse_args().demo:
+    demos = parser.add_mutually_exclusive_group()
+    demos.add_argument("--demo", action="store_true", help="离线查看两轮请求和预设回答")
+    demos.add_argument("--demo-tools", action="store_true", help="离线查看工具调用和重复调用检测")
+    args = parser.parse_args()
+    if args.demo:
+        from examples.demo_chat import demo
+
+        demo()
+        return
+    if args.demo_tools:
+        from examples.demo_tools import demo
+
         demo()
         return
 

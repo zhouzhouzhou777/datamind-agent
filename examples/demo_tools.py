@@ -5,8 +5,8 @@ import json
 import httpx
 from openai import OpenAI
 
-from chat import stream_reply
-from messages import add_message, new_history
+from datamind.chat import stream_reply
+from datamind.messages import add_message, new_history
 
 
 def event(delta, finish_reason=None):
@@ -60,7 +60,7 @@ def run_demo(repeat=False):
         return "".join(stream_reply(client, "offline", messages))
 
 
-if __name__ == "__main__":
+def demo():
     print("离线演示一 · 正常调用（模拟模型，本地计算）")
     print(run_demo())
     print("\n离线演示二 · 模型换了调用 ID，重复请求相同计算")
@@ -68,3 +68,7 @@ if __name__ == "__main__":
         run_demo(repeat=True)
     except RuntimeError as error:
         print(error)
+
+
+if __name__ == "__main__":
+    demo()
