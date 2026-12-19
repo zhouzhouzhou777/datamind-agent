@@ -1,12 +1,12 @@
 # DataMind · 数据分析 Agent
 
-**v0.1 · 命令行多轮对话**　[版本记录](CHANGELOG.md) · [核心代码](chat.py) · [流式测试](test_stream.py)
+**v0.2 · 流式工具调用与 Agent 循环**　[版本记录](CHANGELOG.md) · [核心代码](chat.py) · [工具定义](agent_tools.py) · [流式测试](test_stream.py)
 
-用户先问“合计哪个城市的销售额最高？”，再问“只看五月呢？”。DataMind 会把第一轮的数据、问题和回答一起带到第二轮，边接收边显示回答。
+用户问“请计算 123456 + 789012”。模型选择求和工具并生成参数，Python 在本地算出 `912468`，程序把结果交回模型生成回答。当前还支持计算平均值、查询本机时间和多轮追问。
 
-目前支持输入文本、查看和清空会话。程序退出后不保存对话。CSV 读取、工具调用和计算结果校验在后续计划中。
+当前版本接收文本输入。程序退出后不保存对话。CSV 读取和计算结果校验仍在计划中。
 
-## 先看两轮对话
+## 离线体验
 
 使用 Python 3.12。在项目根目录运行以下命令，安装依赖后，离线演示无需密钥。
 
@@ -14,12 +14,19 @@
 uv venv --python 3.12
 source .venv/bin/activate
 uv pip install -r requirements.txt
-python main.py --demo
+python demo_tools.py
 ```
 
-已有项目虚拟环境时，直接运行 `.venv/bin/python main.py --demo`。没有 uv 时，可分别用 `python3.12 -m venv .venv` 和 `python -m pip install -r requirements.txt` 创建环境和安装依赖。
+已有项目虚拟环境时，直接运行 `.venv/bin/python demo_tools.py`。没有 uv 时，可分别用 `python3.12 -m venv .venv` 和 `python -m pip install -r requirements.txt` 创建环境和安装依赖。
 
-演示用预设文本展示每次请求的内容。两轮经过相同的历史管理逻辑。
+[工具演示](demo_tools.py) 只模拟模型的流式响应。两段演示都运行实际的 Python 工具与循环。
+
+| 第一次请求 | 第二次请求 | 程序行为 |
+| --- | --- | --- |
+| 调用求和工具 | 返回 `stop` 和正文 | 显示计算结果，结束本次提问 |
+| 调用求和工具 | 用新 ID 重复相同计算 | 在第二次执行工具前停止，提示重复调用 |
+
+运行 `python main.py --demo` 可另看 v0.1 的预设对话，观察前一轮的问答如何进入下一轮请求。
 
 | 轮次 | 问题 | 请求里的角色顺序 | 预设回答 |
 | --- | --- | --- | --- |
@@ -40,7 +47,7 @@ cp -n .env.example .env
 python main.py
 ```
 
-每次提问都会向 DeepSeek 发送当前会话的完整历史，可能产生 API 费用。请使用适合发送给该服务的示例数据。
+每次提问会把会话历史发给 DeepSeek。调用工具后，程序也会把工具结果发给模型。一道问题可能产生多次 API 请求及相关费用，请使用适合发送给该服务的示例数据。
 
 | 本地命令 | 行为 |
 | --- | --- |
@@ -53,9 +60,18 @@ python main.py
 1. [messages.py](messages.py) 的 `new_history()` 为每个会话新建一份消息列表。使用列表能保留同一个角色的多次发言。
 2. [chat.py](chat.py) 的 `chat_turn()` 复制历史列表，再把本轮问题追加到副本。此处只追加新消息，不修改旧字典，所以浅拷贝就够了。
 3. [main.py](main.py) 把在线的 `stream_reply()` 或离线的预设回复传给 `chat_turn()`。在线时，SDK 逐个读取流式事件，`yield` 将正文片段交给外层循环立即打印。
-4. 收到正常结束标记并拼出有效文本后，程序才将问题和完整回答写入历史。如果连接中断，用户可能在屏幕上看到部分文字，但下一轮不会引用这段残缺回复。
+4. 收到 `tool_calls` 时，程序按 `index` 拼好每次调用的参数，再按工具名查找本地函数。参数校验失败时会把错误交给模型，允许它修改参数。每个结果通过 `tool_call_id` 对应到原调用。
+5. 收到 `stop` 且正文有效时，才把问题和本轮显示的回答写入会话。工具消息只在当前问题的临时上下文中保存。连接中断或触发限制时，本轮不会写入历史。
 
-可对照 DeepSeek 官方的[多轮对话说明](https://api-docs.deepseek.com/zh-cn/guides/multi_round_chat/)和[流式响应格式](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/)阅读代码。
+### 循环何时停止
+
+模型可以主动给出最终回答。程序另外设置三项限制，常量与判断都在 [chat.py](chat.py)。
+
+- 每个问题最多请求模型 5 次。第 5 次仍然可以正常回答，如果还要求调用工具，程序会直接停止。
+- 单次回复最多包含 8 个工具调用。超出时整批不执行。
+- 连续两次请求的整批工具名和参数相同，第二批不再执行。比较时忽略调用 ID、参数键的顺序和 JSON 空白。交替调用不同工具或不断变更参数的情况由总次数限制处理。
+
+可对照 DeepSeek 官方的[工具调用说明](https://api-docs.deepseek.com/zh-cn/guides/tool_calls/)和[流式响应格式](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/)阅读代码。
 
 ## 验证
 
