@@ -20,6 +20,10 @@ class AverageArgs(ToolArgs):
     numbers: list[int | float] = Field(min_length=1)
 
 
+class CalculateMaxArgs(ToolArgs):
+    numbers: list[int | float] = Field(min_length=1)
+
+
 def calculate_sum(a, b):
     """计算两个数字的和。"""
     return a + b
@@ -28,6 +32,11 @@ def calculate_sum(a, b):
 def calculate_average(numbers):
     """计算一组数字的算术平均值。"""
     return math.fsum(numbers) / len(numbers)
+
+
+def calculate_max(numbers):
+    """查出一组数字的最大值"""
+    return max(numbers)
 
 
 def get_current_time():
@@ -40,6 +49,7 @@ REGISTRY = {
     "calculate_sum": (calculate_sum, SumArgs),
     "calculate_average": (calculate_average, AverageArgs),
     "get_current_time": (get_current_time, ToolArgs),
+    "calculate_max": (calculate_max, CalculateMaxArgs),
 }
 
 TOOLS = [
