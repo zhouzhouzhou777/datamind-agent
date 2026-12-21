@@ -4,7 +4,7 @@ import json
 import unittest
 from unittest.mock import AsyncMock, call
 
-from mcp.types import CallToolResult, ListToolsResult, PaginatedRequestParams, TextContent, Tool
+from mcp.types import CallToolResult, ListToolsResult, PaginatedRequestParams, TextContent, Tool, ToolAnnotations
 
 from datamind.agent_tools import REGISTRY, execute_tool, tool_definitions
 from datamind.chat import run_tools
@@ -23,6 +23,17 @@ def content(text):
 
 
 class DiscoveryTests(unittest.IsolatedAsyncioTestCase):
+    async def test_retry_requires_both_known_csv_tool_and_read_only_hint(self):
+        session = AsyncMock()
+        listing = page("inspect_csv", "aggregate_csv", "other")
+        listing.tools[0].annotations = ToolAnnotations(readOnlyHint=True)
+        listing.tools[2].annotations = ToolAnnotations(readOnlyHint=True)
+        session.list_tools.return_value = listing
+        registry = await discover_tools(session)
+        self.assertTrue(registry["inspect_csv"].retry_safe)
+        self.assertFalse(registry["aggregate_csv"].retry_safe)
+        self.assertFalse(registry["other"].retry_safe)
+
     async def test_new_tools_on_multiple_pages_keep_their_own_names(self):
         session = AsyncMock()
         session.list_tools.side_effect = [page("orders", cursor="next"), page("sales")]

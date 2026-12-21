@@ -94,6 +94,7 @@ class RemoteTool:
     description: str
     parameters: dict
     call: Callable[[dict], Awaitable[str]]
+    retry_safe: bool = False
 
 
 def tool_definitions(registry):

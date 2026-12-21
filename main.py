@@ -16,6 +16,7 @@ from datamind.chat import chat_turn, stream_reply
 from datamind.csv_analysis import CsvError, load_csv
 from datamind.mcp_client import McpStartupError, open_csv_mcp
 from datamind.messages import new_history, print_history
+from datamind.trace import Trace
 
 
 def read_question():
@@ -30,9 +31,10 @@ def read_question():
         signal.signal(signal.SIGINT, previous)
 
 
-async def interactive(reply, *, registry=REGISTRY, csv_enabled=False):
+async def interactive(reply, *, registry=REGISTRY, csv_enabled=False, trace=None):
     history = new_history(csv_enabled=csv_enabled)
-    print("输入问题开始对话。/tools 查看工具，/history 查看历史，/clear 清空历史，/exit 退出。")
+    trace = trace if trace is not None else Trace()
+    print("输入问题开始对话。/tools 查看工具，/trace 查看上轮轨迹，/history 查看历史，/clear 清空，/exit 退出。")
     while True:
         question = read_question()
         if not question:
@@ -47,11 +49,16 @@ async def interactive(reply, *, registry=REGISTRY, csv_enabled=False):
         if question == "/history":
             print_history(history)
             continue
+        if question == "/trace":
+            print(trace.render())
+            continue
         if question == "/clear":
             history = new_history(csv_enabled=csv_enabled)
-            print("已清空对话，保留系统提示。")
+            trace.events.clear()
+            print("已清空对话和轨迹，保留系统提示。")
             continue
 
+        trace.events.clear()
         print("DataMind > ", end="", flush=True)
         try:
             await chat_turn(history, question, reply)
@@ -70,19 +77,33 @@ async def interactive(reply, *, registry=REGISTRY, csv_enabled=False):
             print(f"\n{exc}本轮未保存。")
 
 
-async def online(key, model, tools, *, csv_enabled):
+async def chat_session(client, model, tools, *, csv_enabled):
     # MCP 的连接、提问和关闭都在同一任务中进行，整个会话只启动一次服务。
-    async with tools as registry, AsyncOpenAI(
-        api_key=key, base_url="https://api.deepseek.com", timeout=60, max_retries=0
-    ) as client:
+    async with tools as registry:
+        trace = Trace()
         if csv_enabled:
             print("在线分析会将列名、分组值和统计结果发给 DeepSeek。")
         print(f"DataMind · {model}｜每次提问会将当前会话历史发送给 DeepSeek。")
 
         def reply(messages):
-            return stream_reply(client, model, messages, registry=registry)
+            return stream_reply(client, model, messages, registry=registry, trace=trace)
 
-        await interactive(reply, registry=registry, csv_enabled=csv_enabled)
+        await interactive(reply, registry=registry, csv_enabled=csv_enabled, trace=trace)
+
+
+async def run_online(key, model, tools, *, csv_enabled, evaluate=False):
+    async with AsyncOpenAI(
+        api_key=key, base_url="https://api.deepseek.com", timeout=60, max_retries=0,
+        http_client=httpx.AsyncClient(follow_redirects=False),
+    ) as client:
+        if evaluate:
+            from examples.evaluate import evaluate_sales
+
+            print("在线评测 · 仅使用示例 CSV，共两轮，每轮最多 4 次 DeepSeek 请求。")
+            if not await evaluate_sales(client, model):
+                raise SystemExit("在线评测未全部通过。")
+        else:
+            await chat_session(client, model, tools, csv_enabled=csv_enabled)
 
 
 def main():
@@ -93,9 +114,20 @@ def main():
     demos.add_argument("--demo-concurrency", action="store_true", help="离线比较串行和并发工具的耗时")
     demos.add_argument("--demo-csv", action="store_true", help="离线分析示例销售数据")
     demos.add_argument("--demo-mcp", action="store_true", help="通过真实 MCP 子进程离线分析示例数据")
+    demos.add_argument("--eval", action="store_true", help="离线回放两轮 CSV 问答，验证重试并查看执行轨迹")
+    demos.add_argument("--eval-live", action="store_true", help="用示例 CSV 实测 DeepSeek，最多 8 次请求，会产生费用")
     demos.add_argument("--csv", type=Path, metavar="FILE", help="在线分析指定 CSV，工具结果将发送给模型")
     demos.add_argument("--mcp-csv", type=Path, metavar="FILE", help="通过本地 MCP 服务在线分析指定 CSV")
     args = parser.parse_args()
+    if args.eval:
+        from examples.evaluate import offline
+
+        try:
+            if not asyncio.run(offline()):
+                raise SystemExit("离线评测未全部通过。")
+        except McpStartupError as exc:
+            raise SystemExit(str(exc)) from None
+        return
     if args.demo:
         from examples.demo_chat import demo
 
@@ -136,7 +168,9 @@ def main():
         raise SystemExit("请在项目的 .env 中设置 DEEPSEEK_API_KEY，或运行 python main.py --demo。")
     model = os.getenv("DEEPSEEK_MODEL", "").strip() or "deepseek-flash"
     try:
-        asyncio.run(online(key, model, tools, csv_enabled=bool(args.csv or args.mcp_csv)))
+        asyncio.run(run_online(
+            key, model, tools, csv_enabled=bool(args.csv or args.mcp_csv), evaluate=args.eval_live,
+        ))
     except McpStartupError as exc:
         raise SystemExit(str(exc)) from None
 

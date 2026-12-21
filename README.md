@@ -1,6 +1,6 @@
 # DataMind · 数据分析 Agent
 
-**v0.4 · MCP 工具发现与调用**　[版本记录](docs/CHANGELOG.md) · [Agent 循环](datamind/chat.py) · [MCP 客户端](datamind/mcp_client.py) · [MCP 服务端](datamind/mcp_server.py)
+**v0.5 · ReAct 执行轨迹、工具重试与多轮评测**　[版本记录](docs/CHANGELOG.md) · [Agent 循环](datamind/chat.py) · [执行轨迹](datamind/trace.py) · [评测代码](examples/evaluate.py)
 
 > 5 月各城市销售额分别是多少？哪个城市最高，占全月多少？
 
@@ -16,6 +16,7 @@ DataMind 是一个 Python 命令行 Agent。模型选择工具，程序负责参
 | [datamind/](datamind/) | [对话循环](datamind/chat.py)、[消息管理](datamind/messages.py)、[工具注册与执行](datamind/agent_tools.py)、[CSV 读取与分析](datamind/csv_analysis.py) |
 | [MCP 客户端](datamind/mcp_client.py) 和 [MCP 服务端](datamind/mcp_server.py) | 客户端启动子进程、发现和调用工具。服务端绑定一份 CSV，提供两个只读工具。 |
 | [examples/](examples/) | [CSV 问答](examples/demo_csv.py)、[多轮对话](examples/demo_chat.py)、[工具调用](examples/demo_tools.py)、[并发对比](examples/demo_concurrency.py) |
+| [轨迹和评测测试](tests/test_trace.py) | 重试次数、并发名额、取消传播、轨迹隐私、评分规则和模型请求预算 |
 | [tests/](tests/) | [CSV 统计](tests/test_csv_analysis.py)、[会话隔离](tests/test_csv_session.py)、[并发](tests/test_concurrency.py)、[流式调用](tests/test_stream.py)等离线测试 |
 | [docs/](docs/) | [迭代记录](docs/CHANGELOG.md) |
 
@@ -27,10 +28,40 @@ DataMind 是一个 Python 命令行 Agent。模型选择工具，程序负责参
 uv venv --python 3.12
 source .venv/bin/activate
 uv pip install -r requirements.txt
-python main.py --demo-mcp
+python main.py --eval
 ```
 
 从旧版本升级时，在现有虚拟环境中重新安装 `requirements.txt` 以添加 [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)。没有 uv 时，可用 `python3.12 -m venv .venv` 创建环境，激活后运行 `python -m pip install -r requirements.txt`。
+
+### 两轮销售问答与故障回放
+
+`--eval` 使用模拟的模型响应和真实 MCP 子进程。第一轮在分组查询发送前模拟一次连接故障，观察另一条总额查询是否能继续执行。第二轮追问“只看电脑呢？”，要求保留 5 月这个条件。两轮都从工具结果生成回答，标准答案单独用于评分。
+
+| 问题 | 筛选后总额 | 销售额最高的城市 | 城市销售额 | 占比 |
+| --- | ---: | --- | ---: | ---: |
+| 5 月各城市合计 | 120 万元 | 北京 | 60 万元 | 50% |
+| 只看电脑呢？ | 60 万元 | 北京 | 25 万元 | 41.67% |
+
+每轮必须成功调用 `aggregate_csv`，且最终 JSON 的四个字段与预期一致。评测模式只读取以 `stop` 结束的回答，避免把工具调用前的说明文字混进 JSON。普通聊天保留逐段输出。
+
+**真实模型评测**　配置密钥后，`python main.py --eval-live` 会将示例问答和工具结果发给 DeepSeek。每轮最多 4 次模型请求，合计最多 8 次，可能产生费用。此模式不注入故障。离线回放可验证调用与评分流程，模型自主选择工具和理解追问的效果需要在线实测。
+
+### 如何读执行轨迹
+
+交互对话中输入 `/trace` 查看上一轮。下面是离线回放第一轮的节选，省略了实际耗时。
+
+```text
+模型请求 3 次 ｜ 工具调用 3 次 ｜ 额外重试 1 次
+第 1 步  模型  请求 1 个工具
+  1.1  [MCP] inspect_csv    第 1 次尝试  成功
+第 2 步  模型  请求 2 个工具
+  2.1  [MCP] aggregate_csv  第 1 次尝试  连接异常，待重试
+  2.2  [MCP] aggregate_csv  第 1 次尝试  成功
+  2.1  [MCP] aggregate_csv  第 2 次尝试  成功
+第 3 步  模型  完成
+```
+
+`2.1` 表示第二次模型请求发出的第一个工具调用。重试沿用原位置，最终每个调用 ID 只回传一条工具消息。轨迹按开始顺序记录模型请求和工具尝试的状态与耗时，工具耗时不含排队和重试等待。它只在内存中保留最近一轮，不记录提问、模型正文、调用 ID、参数、结果或异常原文。
 
 ### 同一道题，两种调用路径
 
@@ -47,6 +78,8 @@ python main.py --demo-mcp
 2. 客户端完成 `initialize` 握手，按页执行 `tools/list`，读取工具名、描述和参数结构。若工具重名、分页游标重复或握手与发现超过 15 秒，程序会停止启动。
 3. [工具注册表](datamind/agent_tools.py)将发现的工具加入本次会话，和四个基础函数一起生成模型可用的工具清单。模型通过 Function Calling 请求工具，程序依照注册表选择调用路径。
 4. 本地函数直接执行。MCP 工具通过 `tools/call` 交给子进程，由服务端复用 Pydantic 校验参数。客户端优先读取结构化结果，Agent 通过 `tool_call_id` 把结果交回模型。
+
+在 [mcp_client.py](datamind/mcp_client.py) 中，`partial(call_mcp, session, tool.name)` 先绑定会话和工具名，实际调用时再传入参数。`@asynccontextmanager` 让 `open_csv_mcp()` 可以配合 `async with` 使用。执行到 `yield registry` 时，服务仍在运行，调用方可以连续提问。离开上下文后，`finally` 中的 `stack.aclose()` 依次关闭会话和传输。
 
 可对照 [MCP 工具协议](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) 阅读代码。当前只启动项目内置的 CSV 服务，在**每次启动会话时**发现工具。会话期间不自动刷新清单，也不接受模型提供的命令或文件路径。进程分离方便独立运行工具，不能替代操作系统的权限隔离。
 
@@ -117,7 +150,8 @@ python main.py --demo-concurrency
 模型可在同一次响应中请求最大值和平均值。两者独立执行，`asyncio.gather` 按请求顺序返回各自的结果，`tool_call_id` 保持配对。若后续计算需要上一项的结果，模型应在收到结果后再发起下一批调用。程序没有自动推断依赖关系。
 
 - **并发范围**　每批调用共用一个 `Semaphore(3)`。模型一次请求 8 项时，先执行 3 项，其余 5 项排队，空出一个名额就补上一项。如果模型在同一条回复中请求第 9 项，程序会在执行前拒绝整批调用。
-- **超时**　拿到名额后，`asyncio.wait_for` 为单个工具设置 10 秒等待上限。工具超时或抛出异常时，模型收到对应的错误消息，其他工具的成功结果仍保留。
+- **超时和重试**　每次尝试在取得名额后最多等待 10 秒。仅内置 MCP 服务中标记为只读的 `inspect_csv` 和 `aggregate_csv` 遇到 `TimeoutError` 或 `ConnectionError` 时，释放名额并等待 100 毫秒，最多重试一次。重试复用当前连接，不重启服务。失败时仍保留同批其他工具的结果。
+- **错误和取消**　参数错误、无匹配行、复算失败等直接交给模型处理。用户取消时继续传播取消信号。本地同步函数和模型请求均不自动重试。
 - **同步工具**　异步工具直接等待，已有同步函数交给最多 3 个工作线程的共享线程池。超时可以停止等待，但无法强制终止已经运行的同步函数。接入阻塞式网络工具时，工具自身也应设置请求超时。
 
 ## 连接 DeepSeek
@@ -139,8 +173,9 @@ cp -n .env.example .env
 | 本地命令 | 行为 |
 | --- | --- |
 | `/tools` | 显示本次会话的工具名称和来源，不请求模型 |
+| `/trace` | 查看最近一次提问的执行轨迹，不请求模型 |
 | `/history` | 逐行显示系统提示和已完成的问答 |
-| `/clear` | 清空问答历史，保留系统提示和本次加载的数据集 |
+| `/clear` | 清空问答历史和轨迹，保留系统提示和本次加载的数据集 |
 | `/exit` | 结束会话，关闭客户端和已启动的 MCP 子进程 |
 
 ## 一轮对话如何运行

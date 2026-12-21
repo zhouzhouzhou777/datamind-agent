@@ -47,6 +47,12 @@ async def discover_tools(session):
                 tool.description or tool.name,
                 tool.inputSchema,
                 partial(call_mcp, session, tool.name),
+                # 只对项目内置服务的两个只读工具开放自动重试。
+                retry_safe=(
+                    tool.name in {"inspect_csv", "aggregate_csv"}
+                    and tool.annotations is not None
+                    and tool.annotations.readOnlyHint is True
+                ),
             )
         cursor = page.nextCursor
         if cursor is None:

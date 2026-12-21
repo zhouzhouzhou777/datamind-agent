@@ -33,17 +33,20 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
 
         http = httpx.AsyncClient(transport=httpx.MockTransport(respond))
         client = AsyncOpenAI(api_key="offline", base_url="https://example.invalid", http_client=http)
+        output = StringIO()
         with (
             patch("sys.argv", ["main.py"]),
             patch("main.load_dotenv"),
             patch.dict(os.environ, {"DEEPSEEK_API_KEY": "offline"}),
             patch("main.AsyncOpenAI", return_value=client) as factory,
-            patch("builtins.input", side_effect=["第一轮", "第二轮", "/exit"]),
-            redirect_stdout(StringIO()),
+            patch("builtins.input", side_effect=["第一轮", "/trace", "第二轮", "/trace", "/clear", "/trace", "/exit"]),
+            redirect_stdout(output),
         ):
             main()
         factory.assert_called_once()
         self.assertTrue(http.is_closed)
+        self.assertEqual(output.getvalue().count("模型请求 1 次"), 2)
+        self.assertEqual(output.getvalue().count("暂无执行轨迹"), 1)
         self.assertEqual([len(history) for history in requests], [2, 4])
         self.assertEqual(requests[1][-2], {"role": "assistant", "content": "收到"})
 

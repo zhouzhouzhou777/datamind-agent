@@ -21,7 +21,7 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
             {"role": "user", "content": "我在哪？"},
         ]
 
-    async def read_stream(self, *bodies):
+    async def read_stream(self, *bodies, **options):
         """为每次模型请求依次返回一份模拟响应，保留请求以便检查。"""
         self.requests = []
 
@@ -38,7 +38,7 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
             max_retries=0,
             http_client=httpx.AsyncClient(transport=httpx.MockTransport(respond)),
         ) as client:
-            stream = stream_reply(client, "test-model", self.history)
+            stream = stream_reply(client, "test-model", self.history, **options)
             return [text async for text in stream]
 
     async def test_sends_history_and_yields_only_text(self):
@@ -63,6 +63,18 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         body = event({"content": "上"}) + event({}, "length") + "data: [DONE]\n\n"
         with self.assertRaises(RuntimeError):
             await self.read_stream(body)
+
+    async def test_final_only_separates_tool_preface_and_keeps_normal_streaming(self):
+        intro = "我会先检查数据，再计算。"
+        first = (
+            event({"content": intro})
+            + tool_delta(0, '{"a":1,"b":2}', "add")
+            + event({}, "tool_calls") + "data: [DONE]\n\n"
+        )
+        final = event({"content": '{"sum":'}) + event({"content": "3}"}, "stop") + "data: [DONE]\n\n"
+        self.assertEqual(await self.read_stream(first, final), [intro, "\n", '{"sum":', "3}"])
+        self.assertEqual(await self.read_stream(first, final, final_only=True), ['{"sum":3}'])
+        self.assertEqual(self.requests[1]["messages"][-2]["content"], intro)
 
     async def test_missing_finish_reason_is_not_success(self):
         with self.assertRaises(RuntimeError):

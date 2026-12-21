@@ -4,12 +4,14 @@ import asyncio
 import json
 import math
 
-from .agent_tools import MAX_CONCURRENCY, REGISTRY, TOOLS, execute_tool, tool_definitions
+from .agent_tools import MAX_CONCURRENCY, REGISTRY, TOOLS, RemoteTool, execute_tool, tool_definitions
 from .messages import add_message
+from .trace import Trace
 
 MAX_STEPS = 5
 MAX_CALLS_PER_STEP = 8
 TOOL_TIMEOUT = 10.0
+RETRY_DELAY = 0.1
 
 
 def collect_call(calls, delta):
@@ -41,87 +43,122 @@ def call_signature(call):
     return function["name"], arguments
 
 
-async def run_tools(calls, *, registry=REGISTRY, max_concurrency=MAX_CONCURRENCY, timeout=TOOL_TIMEOUT):
+async def run_tools(
+    calls, *, registry=REGISTRY, max_concurrency=MAX_CONCURRENCY, timeout=TOOL_TIMEOUT,
+    trace=None, step=1,
+):
     """并发执行同一批独立调用，按模型发出的顺序返回 tool 消息。"""
     if type(max_concurrency) is not int or max_concurrency < 1:
         raise ValueError("并发数必须为正整数。")
     if not math.isfinite(timeout) or timeout <= 0:
         raise ValueError("超时秒数必须为有限正数。")
     semaphore = asyncio.Semaphore(max_concurrency)
+    trace = trace if trace is not None else Trace()
 
-    async def run_one(call):
+    async def run_one(slot, call):
         function = call["function"]
-        async with semaphore:
-            # 拿到执行名额再开始计时，排队不会消耗工具的超时额度。
-            try:
-                result = await asyncio.wait_for(
-                    execute_tool(function["name"], function["arguments"], registry=registry),
-                    timeout=timeout,
-                )
-            except TimeoutError:
-                result = "错误：工具执行超时，请勿假设已获得结果。"
-            except Exception:
-                # 不将内部异常或敏感信息发给模型。任务取消仍会向上传播。
-                result = "错误：工具执行失败，请检查参数或说明缺少的数据。"
+        name = function["name"]
+        entry = registry.get(name)
+        remote = isinstance(entry, RemoteTool)
+        attempts = 2 if remote and entry.retry_safe else 1
+        source = "MCP" if remote else "本地"
+        for attempt in range(1, attempts + 1):
+            if attempt > 1:
+                # 等待期间释放名额，让同批的其他工具先执行。
+                await asyncio.sleep(RETRY_DELAY)
+            async with semaphore:
+                with trace.track(
+                    step, slot=slot, tool=name if entry else "未注册工具",
+                    source=source if entry else "未知", attempt=attempt,
+                ) as event:
+                    try:
+                        result = await asyncio.wait_for(
+                            execute_tool(name, function["arguments"], registry=registry),
+                            timeout=timeout,
+                        )
+                        event.status = "工具报错" if result.startswith("错误：") else "成功"
+                    except (TimeoutError, ConnectionError) as exc:
+                        reason = "超时" if isinstance(exc, TimeoutError) else "连接异常"
+                        if attempt < attempts:
+                            event.status = f"{reason}，待重试"
+                            continue
+                        event.status = reason
+                        result = f"错误：工具执行{reason}，请勿假设已获得结果。"
+                    except Exception:
+                        event.status = "执行异常"
+                        result = "错误：工具执行失败，请检查参数或说明缺少的数据。"
+                    break
         return {"role": "tool", "tool_call_id": call["id"], "content": result}
 
-    return await asyncio.gather(*(run_one(call) for call in calls))
+    return await asyncio.gather(*(run_one(i, call) for i, call in enumerate(calls, 1)))
 
 
-async def stream_reply(client, model, messages, *, registry=REGISTRY, max_steps=MAX_STEPS):
-    """模型决定要不要使用工具，程序控制最多请求模型多少次。"""
+async def stream_reply(
+    client, model, messages, *, registry=REGISTRY, max_steps=MAX_STEPS,
+    trace=None, final_only=False,
+):
+    """普通对话逐段输出。结构化评测只取以 stop 结束的最后一条回答。"""
     request = messages.copy()
     tools = TOOLS if registry is REGISTRY else tool_definitions(registry)
+    trace = trace if trace is not None else Trace()
     previous_batch = None
 
     for step in range(1, max_steps + 1):
-        stream = await client.chat.completions.create(
-            model=model,
-            messages=request,
-            tools=tools,
-            stream=True,
-            extra_body={"thinking": {"type": "disabled"}},
-        )
-        pending = {}
-        parts = []
-        finish_reason = None
-        async with stream:
-            async for chunk in stream:
-                if not chunk.choices:
-                    continue
-                choice = chunk.choices[0]
-                if choice.delta.content:
-                    parts.append(choice.delta.content)
-                    yield choice.delta.content
-                for delta in choice.delta.tool_calls or []:
-                    collect_call(pending, delta)
-                if choice.finish_reason:
-                    finish_reason = choice.finish_reason
+        with trace.track(step) as event:
+            stream = await client.chat.completions.create(
+                model=model,
+                messages=request,
+                tools=tools,
+                stream=True,
+                extra_body={"thinking": {"type": "disabled"}},
+            )
+            pending = {}
+            parts = []
+            finish_reason = None
+            async with stream:
+                async for chunk in stream:
+                    if not chunk.choices:
+                        continue
+                    choice = chunk.choices[0]
+                    if choice.delta.content:
+                        parts.append(choice.delta.content)
+                        if not final_only:
+                            yield choice.delta.content
+                    for delta in choice.delta.tool_calls or []:
+                        collect_call(pending, delta)
+                    if choice.finish_reason:
+                        finish_reason = choice.finish_reason
 
-        content = "".join(parts)
-        if finish_reason == "stop" and not pending:
-            if not content.strip():
-                raise RuntimeError("模型没有返回有效文本。")
-            return
-        if finish_reason != "tool_calls" or not pending:
-            raise RuntimeError("回复被截断、连接提前结束或工具请求不完整。")
-        if step == max_steps:
-            raise RuntimeError(f"已达到 {max_steps} 次模型请求上限，停止执行。")
+            content = "".join(parts)
+            if finish_reason == "stop" and not pending:
+                if not content.strip():
+                    raise RuntimeError("模型没有返回有效文本。")
+                event.status = "完成"
+                if final_only:
+                    yield content
+                return
+            if finish_reason != "tool_calls" or not pending:
+                raise RuntimeError("回复被截断、连接提前结束或工具请求不完整。")
+            if step == max_steps:
+                event.status = "达到步数上限"
+                raise RuntimeError(f"已达到 {max_steps} 次模型请求上限，停止执行。")
 
-        calls = [pending[index] for index in sorted(pending)]
-        ids = {call["id"] for call in calls}
-        if "" in ids or len(ids) != len(calls) or any(not c["function"]["name"] for c in calls):
-            raise RuntimeError("工具调用缺少名称或调用 ID，或 ID 重复。")
+            calls = [pending[index] for index in sorted(pending)]
+            ids = {call["id"] for call in calls}
+            if "" in ids or len(ids) != len(calls) or any(not c["function"]["name"] for c in calls):
+                raise RuntimeError("工具调用缺少名称或调用 ID，或 ID 重复。")
 
-        batch = sorted(call_signature(call) for call in calls)
-        if batch == previous_batch:
-            raise RuntimeError("连续两轮工具和参数完全相同，已停止重复调用。")
-        previous_batch = batch
+            batch = sorted(call_signature(call) for call in calls)
+            if batch == previous_batch:
+                event.status = "重复调用"
+                raise RuntimeError("连续两轮工具和参数完全相同，已停止重复调用。")
+            previous_batch = batch
+            event.status = f"请求 {len(calls)} 个工具"
 
         # 先保存模型发出的整批调用，然后为每个 id 追加一条执行结果。
         request.append({"role": "assistant", "content": content, "tool_calls": calls})
-        request.extend(await run_tools(calls, registry=registry))
-        if content:
+        request.extend(await run_tools(calls, registry=registry, trace=trace, step=step))
+        if content and not final_only:
             yield "\n"
 
 
