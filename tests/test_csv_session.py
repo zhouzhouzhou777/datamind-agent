@@ -17,7 +17,7 @@ from examples.demo_tools import event, tool_delta
 from main import main
 
 
-def run_session(args, inputs, replies):
+def run_session(args, inputs, replies, *, output=None):
     requests = []
 
     async def respond(request):
@@ -33,13 +33,60 @@ def run_session(args, inputs, replies):
         patch.dict(os.environ, {"DEEPSEEK_API_KEY": "offline"}),
         patch("main.AsyncOpenAI", return_value=client),
         patch("builtins.input", side_effect=[*inputs, "/exit"]),
-        redirect_stdout(StringIO()),
+        redirect_stdout(output if output is not None else StringIO()),
     ):
         main()
     return requests
 
 
 class CsvSessionTests(unittest.TestCase):
+    def test_memory_is_for_requests_only_and_clear_drops_it(self):
+        path = Path(__file__).resolve().parents[1] / "examples" / "sales.csv"
+        args = {"column": "销售额（万元）", "operation": "sum", "filters": {"月份": "5月"}, "group_by": "城市"}
+        replies = [
+            tool_delta(0, json.dumps(args), "cities", name="aggregate_csv") + event({}, "tool_calls"),
+            event({"content": "已统计。"}, "stop"),
+            event({"content": "请确认。"}, "stop"),
+            event({"content": "新问题。"}, "stop"),
+        ]
+        output = StringIO()
+        requests = run_session(
+            ["--csv", str(path)],
+            ["统计5月", "/memory", "只看电脑呢？", "/history", "/clear", "/memory", "重新开始"],
+            replies, output=output,
+        )
+        self.assertEqual(len(requests), 4)
+        follow_up = requests[2]["messages"]
+        self.assertEqual([m["role"] for m in follow_up], ["system", "user", "assistant", "user"])
+        self.assertEqual(json.loads(follow_up[-1]["content"]), {
+            "question": "只看电脑呢？", "previous_query": args,
+        })
+        self.assertNotIn("verified", json.dumps(follow_up))
+        self.assertNotIn("share_percent", follow_up[-1]["content"])
+        self.assertIn("上次查询条件", output.getvalue())
+        self.assertIn("user: 只看电脑呢？", output.getvalue())
+        self.assertIn("暂无可沿用的查询条件", output.getvalue())
+        self.assertEqual(requests[-1]["messages"], [
+            *new_history(csv_enabled=True), {"role": "user", "content": "重新开始"},
+        ])
+
+    def test_truncated_answer_does_not_commit_a_successful_tool_call(self):
+        path = Path(__file__).resolve().parents[1] / "examples" / "sales.csv"
+
+        def query(month):
+            args = {"column": "城市", "operation": "count", "filters": {"月份": month}}
+            return tool_delta(0, json.dumps(args), "count", name="aggregate_csv") + event({}, "tool_calls")
+
+        requests = run_session(["--csv", str(path)], ["查5月", "查4月", "继续"], [
+            query("5月"), event({"content": "完成。"}, "stop"),
+            query("4月"), event({"content": "中途截断。"}, "length"),
+            event({"content": "继续。"}, "stop"),
+        ])
+        self.assertTrue(json.loads(requests[3]["messages"][-1]["content"])["verified"])
+        messages = requests[4]["messages"]
+        self.assertEqual(json.loads(messages[-1]["content"])["previous_query"]["filters"], {"月份": "5月"})
+        self.assertNotIn("4月", json.dumps(messages, ensure_ascii=False))
+
     def test_clear_keeps_dataset_and_only_sends_requested_statistics(self):
         args = '{"column":"金额","operation":"sum","filters":{"城市":"上海"}}'
         replies = [

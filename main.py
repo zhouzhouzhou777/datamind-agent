@@ -15,6 +15,7 @@ from datamind.agent_tools import REGISTRY, RemoteTool, csv_registry
 from datamind.chat import chat_turn, stream_reply
 from datamind.csv_analysis import CsvError, load_csv
 from datamind.mcp_client import McpStartupError, open_csv_mcp
+from datamind.memory import SessionMemory
 from datamind.messages import new_history, print_history
 from datamind.trace import Trace
 
@@ -33,8 +34,10 @@ def read_question():
 
 async def interactive(reply, *, registry=REGISTRY, csv_enabled=False, trace=None):
     history = new_history(csv_enabled=csv_enabled)
+    memory = SessionMemory() if csv_enabled else None
     trace = trace if trace is not None else Trace()
-    print("输入问题开始对话。/tools 查看工具，/trace 查看上轮轨迹，/history 查看历史，/clear 清空，/exit 退出。")
+    print("输入问题开始对话。/tools 查看工具，/trace 查看上轮轨迹，/history 查看历史，"
+          "/memory 查看查询条件，/clear 清空，/exit 退出。")
     while True:
         question = read_question()
         if not question:
@@ -52,16 +55,20 @@ async def interactive(reply, *, registry=REGISTRY, csv_enabled=False, trace=None
         if question == "/trace":
             print(trace.render())
             continue
+        if question == "/memory":
+            print(memory.render() if memory is not None else "加载 CSV 后可使用查询记忆。")
+            continue
         if question == "/clear":
             history = new_history(csv_enabled=csv_enabled)
+            memory = SessionMemory() if csv_enabled else None
             trace.events.clear()
-            print("已清空对话和轨迹，保留系统提示。")
+            print("已清空对话、查询记忆和轨迹，保留系统提示。")
             continue
 
         trace.events.clear()
         print("DataMind > ", end="", flush=True)
         try:
-            await chat_turn(history, question, reply)
+            await chat_turn(history, question, reply, memory=memory)
             print()
         except APIStatusError as exc:
             hints = {
@@ -82,11 +89,11 @@ async def chat_session(client, model, tools, *, csv_enabled):
     async with tools as registry:
         trace = Trace()
         if csv_enabled:
-            print("在线分析会将列名、分组值和统计结果发给 DeepSeek。")
+            print("在线分析会将列名、筛选条件、分组值和统计结果发给 DeepSeek。")
         print(f"DataMind · {model}｜每次提问会将当前会话历史发送给 DeepSeek。")
 
-        def reply(messages):
-            return stream_reply(client, model, messages, registry=registry, trace=trace)
+        def reply(messages, *, turn=None):
+            return stream_reply(client, model, messages, registry=registry, trace=trace, turn=turn)
 
         await interactive(reply, registry=registry, csv_enabled=csv_enabled, trace=trace)
 

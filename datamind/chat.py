@@ -5,6 +5,7 @@ import json
 import math
 
 from .agent_tools import MAX_CONCURRENCY, REGISTRY, TOOLS, RemoteTool, execute_tool, tool_definitions
+from .memory import TurnMemory
 from .messages import add_message
 from .trace import Trace
 
@@ -95,7 +96,7 @@ async def run_tools(
 
 async def stream_reply(
     client, model, messages, *, registry=REGISTRY, max_steps=MAX_STEPS,
-    trace=None, final_only=False,
+    trace=None, final_only=False, turn=None,
 ):
     """普通对话逐段输出。结构化评测只取以 stop 结束的最后一条回答。"""
     request = messages.copy()
@@ -157,19 +158,29 @@ async def stream_reply(
 
         # 先保存模型发出的整批调用，然后为每个 id 追加一条执行结果。
         request.append({"role": "assistant", "content": content, "tool_calls": calls})
-        request.extend(await run_tools(calls, registry=registry, trace=trace, step=step))
+        results = await run_tools(calls, registry=registry, trace=trace, step=step)
+        if turn is not None:
+            turn.record_batch(step, calls, results)
+        request.extend(results)
         if content and not final_only:
             yield "\n"
 
 
-async def chat_turn(history, question, reply):
-    """reply 接收本轮的消息列表，逐段返回回答。"""
+async def chat_turn(history, question, reply, *, memory=None):
+    """流式展示回答。启用查询记忆时，返回本轮的工具记录供评测使用。"""
     # 用临时列表发送请求，失败时保留上一次完整对话。
     request = history.copy()
-    add_message(request, "user", question)
+    if memory is None:
+        turn = None
+        add_message(request, "user", question)
+        stream = reply(request)
+    else:
+        turn = TurnMemory()
+        add_message(request, "user", memory.build_question(question))
+        stream = reply(request, turn=turn)
 
     parts = []
-    async for text in reply(request):
+    async for text in stream:
         print(text, end="", flush=True)
         parts.append(text)
 
@@ -177,5 +188,8 @@ async def chat_turn(history, question, reply):
     if not answer.strip():
         raise RuntimeError("模型没有返回有效文本。")
 
+    if memory is not None:
+        memory.commit(turn)
     add_message(history, "user", question)
     add_message(history, "assistant", answer)
+    return turn
