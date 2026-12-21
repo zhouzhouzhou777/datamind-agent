@@ -4,7 +4,9 @@ import asyncio
 import inspect
 import json
 import math
+from collections.abc import Awaitable, Callable
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from typing import Literal
@@ -74,27 +76,39 @@ REGISTRY = {
 }
 
 
-def csv_registry(dataset):
-    """在当前会话绑定数据集，不改全局注册表，也不给模型传入路径的权限。"""
+def csv_tools(dataset):
+    """只暴露当前数据集上的只读操作，文件路径由用户在启动时指定。"""
     return {
-        **REGISTRY,
         "inspect_csv": (dataset.inspect_csv, ToolArgs),
         "aggregate_csv": (dataset.aggregate_csv, AggregateArgs),
     }
 
 
+def csv_registry(dataset):
+    return {**REGISTRY, **csv_tools(dataset)}
+
+
+@dataclass(frozen=True)
+class RemoteTool:
+    """MCP 服务提供参数说明，调用时交给绑定了当前会话的异步函数。"""
+    description: str
+    parameters: dict
+    call: Callable[[dict], Awaitable[str]]
+
+
 def tool_definitions(registry):
-    return [
-        {
+    tools = []
+    for name, entry in registry.items():
+        if isinstance(entry, RemoteTool):
+            description, parameters = entry.description, entry.parameters
+        else:
+            function, schema = entry
+            description, parameters = function.__doc__, schema.model_json_schema()
+        tools.append({
             "type": "function",
-            "function": {
-                "name": name,
-                "description": function.__doc__,
-                "parameters": schema.model_json_schema(),
-            },
-        }
-        for name, (function, schema) in registry.items()
-    ]
+            "function": {"name": name, "description": description, "parameters": parameters},
+        })
+    return tools
 
 
 TOOLS = tool_definitions(REGISTRY)
@@ -104,7 +118,18 @@ async def execute_tool(name, arguments, *, registry=REGISTRY):
     """把结果或可供模型纠错的错误信息作为文本返回。"""
     if name not in registry:
         return "错误：工具不存在，请选择已提供的工具。"
-    function, schema = registry[name]
+    entry = registry[name]
+    if isinstance(entry, RemoteTool):
+        try:
+            kwargs = json.loads(arguments)
+            if not isinstance(kwargs, dict):
+                raise ValueError
+            json.dumps(kwargs, allow_nan=False)  # 不把 NaN 或无穷值传给 MCP。
+        except (TypeError, ValueError):
+            return "错误：工具参数必须是有效的 JSON 对象。"
+        return await entry.call(kwargs)
+
+    function, schema = entry
     try:
         kwargs = schema.model_validate_json(arguments).model_dump()
     except ValidationError:

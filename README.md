@@ -1,12 +1,12 @@
 # DataMind · 数据分析 Agent
 
-**v0.3 · CSV 分析与结果复算**　[版本记录](docs/CHANGELOG.md) · [Agent 循环](datamind/chat.py) · [CSV 统计](datamind/csv_analysis.py) · [离线演示](examples/demo_csv.py)
+**v0.4 · MCP 工具发现与调用**　[版本记录](docs/CHANGELOG.md) · [Agent 循环](datamind/chat.py) · [MCP 客户端](datamind/mcp_client.py) · [MCP 服务端](datamind/mcp_server.py)
 
 > 5 月各城市销售额分别是多少？哪个城市最高，占全月多少？
 
 用 [9 笔模拟销售记录](examples/sales.csv)演示，5 月共有 5 笔，销售额合计 **120 万元**。北京 60 万元，占 50%，广州 40 万元，上海 20 万元。
 
-DataMind 是一个 Python 命令行 Agent。模型提出工具调用，Pydantic 校验参数，Pandas 在本地计算，Python 标准库逐组复算。在线对话使用 DeepSeek 的流式接口，离线演示可查看每一步的调用过程。
+DataMind 是一个 Python 命令行 Agent。模型选择工具，程序负责参数校验、并发调度、超时和结果回传。CSV 分析既可以直接调用本地函数，也可以通过 MCP 在独立进程中执行。两条路径共用 Pandas 统计和逐组复算逻辑。
 
 ## 项目结构
 
@@ -14,6 +14,7 @@ DataMind 是一个 Python 命令行 Agent。模型提出工具调用，Pydantic 
 | --- | --- |
 | [main.py](main.py) | 程序入口、命令行参数和交互 |
 | [datamind/](datamind/) | [对话循环](datamind/chat.py)、[消息管理](datamind/messages.py)、[工具注册与执行](datamind/agent_tools.py)、[CSV 读取与分析](datamind/csv_analysis.py) |
+| [MCP 客户端](datamind/mcp_client.py) 和 [MCP 服务端](datamind/mcp_server.py) | 客户端启动子进程、发现和调用工具。服务端绑定一份 CSV，提供两个只读工具。 |
 | [examples/](examples/) | [CSV 问答](examples/demo_csv.py)、[多轮对话](examples/demo_chat.py)、[工具调用](examples/demo_tools.py)、[并发对比](examples/demo_concurrency.py) |
 | [tests/](tests/) | [CSV 统计](tests/test_csv_analysis.py)、[会话隔离](tests/test_csv_session.py)、[并发](tests/test_concurrency.py)、[流式调用](tests/test_stream.py)等离线测试 |
 | [docs/](docs/) | [迭代记录](docs/CHANGELOG.md) |
@@ -26,10 +27,30 @@ DataMind 是一个 Python 命令行 Agent。模型提出工具调用，Pydantic 
 uv venv --python 3.12
 source .venv/bin/activate
 uv pip install -r requirements.txt
-python main.py --demo-csv
+python main.py --demo-mcp
 ```
 
-从旧版本升级时，在现有虚拟环境中重新安装 `requirements.txt` 以添加 Pandas。没有 uv 时，可用 `python3.12 -m venv .venv` 创建环境，激活后运行 `python -m pip install -r requirements.txt`。
+从旧版本升级时，在现有虚拟环境中重新安装 `requirements.txt` 以添加 [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)。没有 uv 时，可用 `python3.12 -m venv .venv` 创建环境，激活后运行 `python -m pip install -r requirements.txt`。
+
+### 同一道题，两种调用路径
+
+| 命令 | CSV 工具在哪里执行 | 谁选择工具 |
+| --- | --- | --- |
+| `python main.py --demo-mcp` | 真实的本地 MCP 子进程 | 离线预设的模型响应 |
+| `python main.py --demo-csv` | 主进程的线程池 | 离线预设的模型响应 |
+| `python main.py --mcp-csv examples/sales.csv` | 真实的本地 MCP 子进程 | DeepSeek，需密钥 |
+| `python main.py --csv examples/sales.csv` | 主进程的线程池 | DeepSeek，需密钥 |
+
+### Agent 如何发现工具
+
+1. 用户指定 CSV 文件。客户端用当前虚拟环境的 Python 启动 `datamind.mcp_server`，通过标准输入输出（stdio）通信。服务端读取一次文件，后续提问复用这份数据。
+2. 客户端完成 `initialize` 握手，按页执行 `tools/list`，读取工具名、描述和参数结构。若工具重名、分页游标重复或握手与发现超过 15 秒，程序会停止启动。
+3. [工具注册表](datamind/agent_tools.py)将发现的工具加入本次会话，和四个基础函数一起生成模型可用的工具清单。模型通过 Function Calling 请求工具，程序依照注册表选择调用路径。
+4. 本地函数直接执行。MCP 工具通过 `tools/call` 交给子进程，由服务端复用 Pydantic 校验参数。客户端优先读取结构化结果，Agent 通过 `tool_call_id` 把结果交回模型。
+
+可对照 [MCP 工具协议](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) 阅读代码。当前只启动项目内置的 CSV 服务，在**每次启动会话时**发现工具。会话期间不自动刷新清单，也不接受模型提供的命令或文件路径。进程分离方便独立运行工具，不能替代操作系统的权限隔离。
+
+[集成测试](tests/test_mcp_integration.py)禁止主进程直接执行 CSV 聚合，并让同一批调用混用本地求和和 MCP 统计。[客户端测试](tests/test_mcp_client.py)用两页临时工具清单检验动态绑定和重名处理。
 
 ### 从问题到答案
 
@@ -109,7 +130,7 @@ cp -n .env.example .env
 
 在本地 `.env` 中填写 `DEEPSEEK_API_KEY`，保留默认模型 `deepseek-flash` 或填写可用的模型名。已设置的环境变量优先于文件。不要把密钥写入示例文件或提交到 Git。
 
-运行 `python main.py --csv examples/sales.csv` 进入在线表格问答。可以先问“5 月哪个城市销售额最高？”，再追问“只看电脑呢？”。运行 `python main.py` 则只启用基础计算和时间工具。
+运行 `python main.py --mcp-csv examples/sales.csv` 进入在线表格问答。输入 `/tools`，可看到标记为 MCP 的 `inspect_csv` 和 `aggregate_csv`。可以先问“5 月哪个城市销售额最高？”，再追问“只看电脑呢？”。运行 `python main.py` 则只启用基础计算和时间工具。
 
 **数据边界**　启动时从指定路径加载一次文件。工具参数中没有路径或代码执行入口。文件变更后需重新启动才能读到新内容。自己的 CSV 可以放在被 Git 忽略的 `data/` 目录中。
 
@@ -117,16 +138,17 @@ cp -n .env.example .env
 
 | 本地命令 | 行为 |
 | --- | --- |
+| `/tools` | 显示本次会话的工具名称和来源，不请求模型 |
 | `/history` | 逐行显示系统提示和已完成的问答 |
 | `/clear` | 清空问答历史，保留系统提示和本次加载的数据集 |
-| `/exit` | 结束会话 |
+| `/exit` | 结束会话，关闭客户端和已启动的 MCP 子进程 |
 
 ## 一轮对话如何运行
 
 1. [messages.py](datamind/messages.py) 的 `new_history()` 为每个会话新建一份消息列表。使用列表能保留同一个角色的多次发言。
 2. [chat.py](datamind/chat.py) 的 `chat_turn()` 复制历史列表，再把本轮问题追加到副本。此处只追加新消息，不修改旧字典，所以浅拷贝就够了。
 3. [main.py](main.py) 在多轮输入之间复用同一个事件循环和 `AsyncOpenAI` 客户端。`stream_reply()` 用 `async for` 逐个读取流式事件，`yield` 将正文片段交给外层循环立即打印。
-4. 收到 `tool_calls` 时，程序按 `index` 拼好每次调用的参数，再按工具名查找本地函数。参数校验失败时会把错误交给模型，允许它修改参数。每个结果通过 `tool_call_id` 对应到原调用。
+4. 收到 `tool_calls` 时，程序按 `index` 拼好每次调用的参数，再按工具名查找本地函数或 MCP 工具。参数校验失败时会把错误交给模型，允许它修改参数。每个结果通过 `tool_call_id` 对应到原调用。
 5. 收到 `stop` 且正文有效时，才把问题和本轮显示的回答写入会话。工具消息只在当前问题的临时上下文中保存。连接中断或触发限制时，本轮不会写入历史。
 
 ### 循环何时停止

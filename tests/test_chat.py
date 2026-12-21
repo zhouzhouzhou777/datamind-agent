@@ -1,6 +1,5 @@
 """让可控的回复函数替代网络，检查每一轮真正传递和保存的消息。"""
 
-import asyncio
 import json
 import os
 import unittest
@@ -87,13 +86,13 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
             await chat_turn(history, "问题", lambda request: chunks("  "))
         self.assertEqual(history, new_history())
 
-    def test_commands_do_not_call_model_and_clear_resets_history(self):
+    async def test_commands_do_not_call_model_and_clear_resets_history(self):
         reply = Mock(side_effect=lambda request: chunks("收到"))
-        inputs = [" ", "第一轮", "/history", "/clear", "第二轮", "/exit"]
+        inputs = [" ", "/tools", "第一轮", "/history", "/clear", "第二轮", "/exit"]
         output = StringIO()
         with patch("builtins.input", side_effect=inputs), redirect_stdout(output):
-            with asyncio.Runner() as runner:
-                interactive(reply, runner)
+            await interactive(reply)
+        self.assertIn("[本地函数] calculate_sum", output.getvalue())
         self.assertIn("user: 第一轮\nassistant: 收到", output.getvalue())
         self.assertEqual(reply.call_count, 2)
         self.assertEqual(reply.call_args.args[0], [

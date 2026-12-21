@@ -78,3 +78,23 @@ class CsvSessionTests(unittest.TestCase):
         request, = run_session([], ["你好"], [event({"content": "你好"}, "stop")])
         tools = {tool["function"]["name"] for tool in request["tools"]}
         self.assertTrue({"inspect_csv", "aggregate_csv"}.isdisjoint(tools))
+
+    def test_mcp_session_survives_clear_and_reuses_discovery(self):
+        from datamind.mcp_client import discover_tools
+
+        path = Path(__file__).resolve().parents[1] / "examples" / "sales.csv"
+        replies = [
+            tool_delta(0, "{}", "info", name="inspect_csv") + event({}, "tool_calls"),
+            event({"content": "九条记录。"}, "stop"),
+            tool_delta(0, '{"operation":"count","column":"城市"}', "num", name="aggregate_csv")
+            + event({}, "tool_calls"),
+            event({"content": "九条非空记录。"}, "stop"),
+        ]
+        with patch("datamind.mcp_client.discover_tools", wraps=discover_tools) as discover:
+            requests = run_session(["--mcp-csv", str(path)], ["/tools", "多少行？", "/clear", "城市非空数？"], replies)
+        discover.assert_awaited_once()
+        self.assertEqual(len(requests), 4)
+        self.assertNotIn(path.name, json.dumps(requests))
+        self.assertEqual(len(requests[2]["messages"]), 2)
+        self.assertEqual(json.loads(requests[1]["messages"][-1]["content"])["rows"], 9)
+        self.assertEqual(json.loads(requests[3]["messages"][-1]["content"])["results"][0]["value"], 9)

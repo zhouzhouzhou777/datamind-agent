@@ -8,7 +8,7 @@ from pathlib import Path
 import httpx
 from openai import AsyncOpenAI
 
-from datamind.agent_tools import csv_registry
+from datamind.agent_tools import RemoteTool, csv_registry
 from datamind.chat import stream_reply
 from datamind.csv_analysis import load_csv
 from datamind.messages import add_message, new_history
@@ -66,9 +66,7 @@ def respond(request):
                           content=body + "data: [DONE]\n\n")
 
 
-async def demo():
-    print("离线演示 · 模拟模型响应，本地分析示例数据 sales.csv")
-    registry = csv_registry(load_csv(Path(__file__).with_name("sales.csv")))
+async def ask(registry):
     messages = new_history(csv_enabled=True)
     add_message(messages, "user", "5月各城市销售额合计分别是多少，哪个城市最高，占当月总额多少？")
     print("提问：", messages[-1]["content"])
@@ -81,6 +79,20 @@ async def demo():
         async for text in stream_reply(client, "offline", messages, registry=registry):
             print(text, end="", flush=True)
         print()
+
+
+async def demo(*, use_mcp=False):
+    path = Path(__file__).with_name("sales.csv")
+    print("离线演示 · 模拟模型响应，本地分析示例数据 sales.csv")
+    if use_mcp:
+        from datamind.mcp_client import open_csv_mcp
+
+        async with open_csv_mcp(path) as registry:
+            names = [name for name, tool in registry.items() if isinstance(tool, RemoteTool)]
+            print("MCP · 通过 stdio 连接独立进程，tools/list 发现", "、".join(names))
+            await ask(registry)
+    else:
+        await ask(csv_registry(load_csv(path)))
 
 
 if __name__ == "__main__":
