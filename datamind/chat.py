@@ -166,7 +166,7 @@ async def stream_reply(
             yield "\n"
 
 
-async def chat_turn(history, question, reply, *, memory=None):
+async def chat_turn(history, question, reply, *, memory=None, display=True):
     """流式展示回答。启用查询记忆时，返回本轮的工具记录供评测使用。"""
     # 用临时列表发送请求，失败时保留上一次完整对话。
     request = history.copy()
@@ -181,7 +181,8 @@ async def chat_turn(history, question, reply, *, memory=None):
 
     parts = []
     async for text in stream:
-        print(text, end="", flush=True)
+        if display:
+            print(text, end="", flush=True)
         parts.append(text)
 
     answer = "".join(parts)

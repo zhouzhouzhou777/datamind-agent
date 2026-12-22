@@ -16,6 +16,7 @@ __pycache__/
 data/
 *.csv
 !examples/sales.csv
+!benchmarks/orders.csv
 uploads/
 outputs/
 *.log

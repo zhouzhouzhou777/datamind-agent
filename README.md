@@ -1,6 +1,6 @@
 # DataMind · 数据分析 Agent
 
-**v0.6 · CSV 查询记忆与多轮评测**　[版本记录](docs/CHANGELOG.md) · [Agent 循环](datamind/chat.py) · [查询记忆](datamind/memory.py) · [执行轨迹](datamind/trace.py) · [评测代码](examples/evaluate.py)
+**v0.7 · 60 题销售问答评测**　[版本记录](docs/CHANGELOG.md) · [Agent 循环](datamind/chat.py) · [查询记忆](datamind/memory.py) · [执行轨迹](datamind/trace.py) · [评分代码](benchmarks/grading.py)
 
 > 5 月各城市销售额分别是多少？哪个城市最高，占全月多少？
 
@@ -17,6 +17,7 @@ DataMind 是一个 Python 命令行 Agent。模型选择工具，程序负责参
 | [查询记忆](datamind/memory.py) 和 [相关测试](tests/test_memory.py) | 配对工具调用和结果，从本轮统计中提取可供追问参考的条件 |
 | [MCP 客户端](datamind/mcp_client.py) 和 [MCP 服务端](datamind/mcp_server.py) | 客户端启动子进程、发现和调用工具。服务端绑定一份 CSV，提供两个只读工具。 |
 | [examples/](examples/) | [CSV 问答](examples/demo_csv.py)、[多轮对话](examples/demo_chat.py)、[工具调用](examples/demo_tools.py)、[并发对比](examples/demo_concurrency.py) |
+| [benchmarks/](benchmarks/) | [60 道中文问答](benchmarks/questions.jsonl)、[批量评测](benchmarks/__main__.py)、[5 万行订单统计核验](benchmarks/verify_sales.py) |
 | [轨迹和评测测试](tests/test_trace.py) | 重试次数、并发名额、取消传播、轨迹隐私、评分规则和模型请求预算 |
 | [tests/](tests/) | [CSV 统计](tests/test_csv_analysis.py)、[会话隔离](tests/test_csv_session.py)、[并发](tests/test_concurrency.py)、[流式调用](tests/test_stream.py)等离线测试 |
 | [docs/](docs/) | [迭代记录](docs/CHANGELOG.md) |
@@ -33,6 +34,42 @@ python main.py --eval
 ```
 
 从旧版本升级时，在现有虚拟环境中重新安装 `requirements.txt` 以添加 [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)。没有 uv 时，可用 `python3.12 -m venv .venv` 创建环境，激活后运行 `python -m pip install -r requirements.txt`。
+
+### 从一道查错月份的题开始
+
+[评测数据](benchmarks/orders.csv)里有 43 笔模拟订单，金额单位为元。第 A01 题问 4 月销售额，第 A02 题问 5 月销售额。这两个月恰好都是 120000 元，但 4 月销售额最高的是上海，5 月是北京。只比最终数字会放过查错月份的模型。
+
+[评分器](benchmarks/grading.py)把每题拆成两项检查，二者均符合才通过。
+
+| 检查项 | 核对内容 |
+| --- | --- |
+| 回答 | JSON 字段、数值和分组是否与参考答案一致。均值和占比保留两位小数，区分无匹配、全空、数值零。 |
+| 工具证据 | 这次提问是否实际查过指定统计列、操作、筛选条件和分组，并得到符合预期的结果。占比还要核对同条件总额。空结果题须命中相应工具错误。 |
+
+运行以下命令不需要密钥。
+
+```bash
+python -m benchmarks --sample    # 固定 8 题，含一段三轮追问
+python -m benchmarks             # 全部 60 题
+python -m benchmarks.verify_sales  # 单独核对 5 万行模拟订单的统计结果
+```
+
+**60 题离线回放**　[回放程序](benchmarks/replay.py)预设每题的工具选择和回答类型，运行流式 Agent 循环并调用真实 MCP 子进程。回答中的数值来自工具结果。回放还会检查跨轮查询条件是否保留、不同会话是否隔离。[独立测试](tests/test_benchmark_dataset.py)用 CSV 原文和 Decimal 复算参考答案。离线通过数仅反映这些流程能否正常运行，无法衡量模型理解自然语言的准确率。
+
+| 题号 | 题数 | 侧重点 |
+| --- | ---: | --- |
+| A01–A10 | 10 | 求和、均值、极值与非空计数 |
+| B01–B10 | 10 | 月份、城市和品类的组合筛选 |
+| C01–C10 | 10 | 按指定维度分组，返回所有组 |
+| D01–D08 | 8 | 总额、分组占比和分母一致性 |
+| E01–E10 | 10 | 无匹配、缺失、零值及部分分组全空 |
+| F01–F12 | 12 | 4 段三轮对话，含首问，考查条件继承、替换与指标切换 |
+
+**真实模型实测**　配置 DeepSeek 密钥后，`python -m benchmarks --live --sample` 运行固定 8 题，最多 32 次请求。`python -m benchmarks --live` 运行全量，最多 240 次请求。两者均会将测试问题、会话历史和工具结果发给 DeepSeek，可能产生费用。实测时模型只收到通用的输出格式要求和当前对话，独立完成工具选择。参考查询与答案留在评分端。模型生成等价但不符合指定查询形式的方案时，严格评分可能判为未通过。
+
+**读报告**　两种模式都会在本地 `outputs/` 生成带时间戳的 JSON，分别标为 `offline` 和 `live`。按题号查看 `answer` 和 `evidence` 可以区分答错和查询依据不足。请求中断后跳过同一会话的后续追问，遇到 API 或网络异常则停止发出请求。未评分项保留在计划总数中。报告不保存密钥、原始回答或工具返回正文。
+
+**独立核验 5 万行订单**　[核验脚本](benchmarks/verify_sales.py)另行生成固定种子的模拟数据，用整数分记录金额。对 12 个月、3 个品类、10 座城市执行 MCP 查询，再用 SQLite 和 Decimal 核对 36 个总额以及 360 组城市订单笔数、销售额和占比。测试结束后自动清理临时数据，整个过程不涉及模型。
 
 ### 两轮销售问答与故障回放
 
