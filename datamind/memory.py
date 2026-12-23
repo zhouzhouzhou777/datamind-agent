@@ -16,12 +16,26 @@ class ToolStep:
     arguments: str
     result: str
 
+    def aggregate_query(self):
+        if self.name == "aggregate_csv":
+            try:
+                return AggregateArgs.model_validate_json(self.arguments)
+            except ValueError:
+                return None
+        return None
+
 
 @dataclass
 class TurnMemory:
     """每个问题新建一份。重试过程由 Trace 记录，这里只收最终结果。"""
 
     steps: list[ToolStep] = field(default_factory=list)
+    evidence_start: int = 0
+
+    @property
+    def evidence(self):
+        """查错条件后保留旧步骤供追踪，核验、评分、记忆只采用重查的证据。"""
+        return self.steps[self.evidence_start:]
 
     def record_batch(self, step, calls, results):
         by_id = {msg["tool_call_id"]: msg["content"] for msg in results}
@@ -36,11 +50,11 @@ class TurnMemory:
 
     def verified_queries(self):
         """只从本轮已复算的聚合调用提取查询条件，不解析模型回答。"""
-        for item in self.steps:
-            if item.name != "aggregate_csv" or item.result.startswith("错误："):
+        for item in self.evidence:
+            query = item.aggregate_query()
+            if query is None or item.result.startswith("错误："):
                 continue
             try:
-                query = AggregateArgs.model_validate_json(item.arguments)
                 result = json.loads(item.result)
             except ValueError:
                 continue

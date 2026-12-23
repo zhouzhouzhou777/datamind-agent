@@ -8,13 +8,10 @@ from pydantic import BaseModel, ConfigDict
 
 from datamind.agent_tools import AggregateArgs
 from datamind.memory import TurnMemory
+from datamind.structured import ERRORS, matches, rounded, unique_fields
 
 DATA = Path(__file__).resolve().parent
 SAMPLE_IDS = ("A02", "B03", "C01", "D01", "E01", "F01", "F02", "F03")
-ERRORS = {
-    "no_match": "错误：没有符合条件的数据",
-    "all_missing": "错误：匹配行的目标列全部为空",
-}
 
 
 class Case(BaseModel):
@@ -37,23 +34,6 @@ def load_cases(sample=False):
     return [by_id[key] for key in SAMPLE_IDS] if sample else cases
 
 
-def unique_fields(pairs):
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise ValueError("JSON 字段重复")
-    return obj
-
-
-def matches(actual, expected):
-    """严格匹配键、空值和类型，避免 True == 1。题库约定数值最多两位小数。"""
-    if isinstance(expected, dict):
-        return (isinstance(actual, dict) and actual.keys() == expected.keys()
-                and all(matches(actual[k], v) for k, v in expected.items()))
-    if type(expected) in (int, float):
-        return type(actual) in (int, float) and actual == expected
-    return actual == expected
-
-
 def check_answer(text, expected):
     try:
         answer = json.loads(text, object_pairs_hook=unique_fields)
@@ -66,14 +46,8 @@ def check_answer(text, expected):
 
 def check_error(case, turn):
     # 错误消息不能进入 verified_queries，需单独核对实际调用参数与错误类型。
-    for step in turn.steps:
-        if step.name != "aggregate_csv":
-            continue
-        try:
-            query = AggregateArgs.model_validate_json(step.arguments)
-        except ValueError:
-            continue
-        if query == case.query and step.result.startswith(ERRORS[case.expected["error"]]):
+    for step in turn.evidence:
+        if step.aggregate_query() == case.query and step.result.startswith(ERRORS[case.expected["error"]]):
             return "通过"
     return "缺少对应的空结果或全空列错误"
 
@@ -124,7 +98,3 @@ def check_evidence(case: Case, turn: TurnMemory):
     if not result_ok:
         return "工具结果不符"
     return "通过" if total_ok else "缺少同条件总额"
-
-
-def rounded(value):
-    return round(value, 2) if type(value) in (int, float) else value

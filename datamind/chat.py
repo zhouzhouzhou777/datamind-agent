@@ -7,6 +7,7 @@ import math
 from .agent_tools import MAX_CONCURRENCY, REGISTRY, TOOLS, RemoteTool, execute_tool, tool_definitions
 from .memory import TurnMemory
 from .messages import add_message
+from .reflection import REPAIR_STEPS, Issue, ReflectionError, review
 from .trace import Trace
 
 MAX_STEPS = 5
@@ -96,15 +97,26 @@ async def run_tools(
 
 async def stream_reply(
     client, model, messages, *, registry=REGISTRY, max_steps=MAX_STEPS,
-    trace=None, final_only=False, turn=None,
+    trace=None, final_only=False, turn=None, reflect=False,
 ):
-    """普通对话逐段输出。结构化评测只取以 stop 结束的最后一条回答。"""
+    """普通对话逐段输出。纠错模式只输出通过本轮工具核验的最终 JSON。"""
+    if type(max_steps) is not int or max_steps < 1:
+        raise ValueError("模型请求上限必须为正整数。")
     request = messages.copy()
+    if reflect:
+        final_only = True
+        turn = turn if turn is not None else TurnMemory()
+        original = request[-1]["content"]
     tools = TOOLS if registry is REGISTRY else tool_definitions(registry)
     trace = trace if trace is not None else Trace()
     previous_batch = None
+    repairing = False
+    limit = max_steps
 
-    for step in range(1, max_steps + 1):
+    # 首次回答沿用原来的上限。只有核验失败时才允许一次修正。
+    step = 0
+    while step < limit:
+        step += 1
         with trace.track(step) as event:
             stream = await client.chat.completions.create(
                 model=model,
@@ -134,14 +146,30 @@ async def stream_reply(
             if finish_reason == "stop" and not pending:
                 if not content.strip():
                     raise RuntimeError("模型没有返回有效文本。")
-                event.status = "完成"
+                issue = review(original, content, turn) if reflect else None
+                if issue is not None:
+                    if repairing:
+                        event.status = f"纠错失败（{issue.name}）"
+                        raise ReflectionError("修正后仍未通过核验，请明确统计条件后重试。")
+                    repairing = True
+                    limit = step + REPAIR_STEPS
+                    event.reflection = issue.name
+                    event.status = f"核验未通过，发起纠错（{issue.name}）"
+                    if issue in (Issue.MONTH, Issue.QUERY):
+                        turn.evidence_start = len(turn.steps)
+                    add_message(request, "assistant", content)
+                    add_message(request, "user", issue.feedback)
+                    continue
+                event.status = "纠错通过" if repairing else "完成"
                 if final_only:
                     yield content
                 return
             if finish_reason != "tool_calls" or not pending:
                 raise RuntimeError("回复被截断、连接提前结束或工具请求不完整。")
-            if step == max_steps:
+            if step == limit:
                 event.status = "达到步数上限"
+                if repairing:
+                    raise ReflectionError("纠错请求已达上限，停止执行。")
                 raise RuntimeError(f"已达到 {max_steps} 次模型请求上限，停止执行。")
 
             calls = [pending[index] for index in sorted(pending)]

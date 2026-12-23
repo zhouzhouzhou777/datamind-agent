@@ -32,8 +32,8 @@ def read_question():
         signal.signal(signal.SIGINT, previous)
 
 
-async def interactive(reply, *, registry=REGISTRY, csv_enabled=False, trace=None):
-    history = new_history(csv_enabled=csv_enabled)
+async def interactive(reply, *, registry=REGISTRY, csv_enabled=False, trace=None, reflect=False):
+    history = new_history(csv_enabled=csv_enabled, structured=reflect)
     memory = SessionMemory() if csv_enabled else None
     trace = trace if trace is not None else Trace()
     print("输入问题开始对话。/tools 查看工具，/trace 查看上轮轨迹，/history 查看历史，"
@@ -59,7 +59,7 @@ async def interactive(reply, *, registry=REGISTRY, csv_enabled=False, trace=None
             print(memory.render() if memory is not None else "加载 CSV 后可使用查询记忆。")
             continue
         if question == "/clear":
-            history = new_history(csv_enabled=csv_enabled)
+            history = new_history(csv_enabled=csv_enabled, structured=reflect)
             memory = SessionMemory() if csv_enabled else None
             trace.events.clear()
             print("已清空对话、查询记忆和轨迹，保留系统提示。")
@@ -84,21 +84,23 @@ async def interactive(reply, *, registry=REGISTRY, csv_enabled=False, trace=None
             print(f"\n{exc}本轮未保存。")
 
 
-async def chat_session(client, model, tools, *, csv_enabled):
+async def chat_session(client, model, tools, *, csv_enabled, reflect=False):
     # MCP 的连接、提问和关闭都在同一任务中进行，整个会话只启动一次服务。
     async with tools as registry:
         trace = Trace()
         if csv_enabled:
             print("在线分析会将列名、筛选条件、分组值和统计结果发给 DeepSeek。")
+        if reflect:
+            print("结构化统计模式，只显示核验通过的 JSON。纠错最多追加 2 次模型请求，可用 /trace 查看。")
         print(f"DataMind · {model}｜每次提问会将当前会话历史发送给 DeepSeek。")
 
         def reply(messages, *, turn=None):
-            return stream_reply(client, model, messages, registry=registry, trace=trace, turn=turn)
+            return stream_reply(client, model, messages, registry=registry, trace=trace, turn=turn, reflect=reflect)
 
-        await interactive(reply, registry=registry, csv_enabled=csv_enabled, trace=trace)
+        await interactive(reply, registry=registry, csv_enabled=csv_enabled, trace=trace, reflect=reflect)
 
 
-async def run_online(key, model, tools, *, csv_enabled, evaluate=False):
+async def run_online(key, model, tools, *, csv_enabled, evaluate=False, reflect=False):
     async with AsyncOpenAI(
         api_key=key, base_url="https://api.deepseek.com", timeout=60, max_retries=0,
         http_client=httpx.AsyncClient(follow_redirects=False),
@@ -110,7 +112,7 @@ async def run_online(key, model, tools, *, csv_enabled, evaluate=False):
             if not await evaluate_sales(client, model):
                 raise SystemExit("在线评测未全部通过。")
         else:
-            await chat_session(client, model, tools, csv_enabled=csv_enabled)
+            await chat_session(client, model, tools, csv_enabled=csv_enabled, reflect=reflect)
 
 
 def main():
@@ -125,7 +127,10 @@ def main():
     demos.add_argument("--eval-live", action="store_true", help="用示例 CSV 实测 DeepSeek，最多 8 次请求，会产生费用")
     demos.add_argument("--csv", type=Path, metavar="FILE", help="在线分析指定 CSV，工具结果将发送给模型")
     demos.add_argument("--mcp-csv", type=Path, metavar="FILE", help="通过本地 MCP 服务在线分析指定 CSV")
+    parser.add_argument("--reflect", action="store_true", help="对 CSV 统计的 JSON 回答进行核验，最多纠错一次")
     args = parser.parse_args()
+    if args.reflect and not (args.csv or args.mcp_csv):
+        parser.error("--reflect 需与 --csv 或 --mcp-csv 一起使用。")
     if args.eval:
         from examples.evaluate import offline
 
@@ -177,6 +182,7 @@ def main():
     try:
         asyncio.run(run_online(
             key, model, tools, csv_enabled=bool(args.csv or args.mcp_csv), evaluate=args.eval_live,
+            reflect=args.reflect,
         ))
     except McpStartupError as exc:
         raise SystemExit(str(exc)) from None

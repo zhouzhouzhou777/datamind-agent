@@ -22,8 +22,12 @@ CSV_PROMPT = (
 )
 
 
-def new_history(*, csv_enabled=False):
+def new_history(*, csv_enabled=False, structured=False):
     prompt = SYSTEM_PROMPT + CSV_PROMPT if csv_enabled else SYSTEM_PROMPT
+    if structured:
+        from .structured import FORMAT
+
+        prompt += FORMAT
     return [{"role": "system", "content": prompt}]
 
 

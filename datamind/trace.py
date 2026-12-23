@@ -15,6 +15,7 @@ class Event:
     attempt: int = 1
     status: str = "中断"
     elapsed_ms: float = 0
+    reflection: str = ""
 
 
 class Trace:
@@ -41,6 +42,10 @@ class Trace:
     @property
     def retries(self):
         return sum(e.attempt > 1 for e in self.events)
+
+    @property
+    def reflection(self):
+        return next((e.reflection for e in self.events if e.reflection), "")
 
     def render(self):
         if not self.events:

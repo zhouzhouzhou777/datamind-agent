@@ -1,6 +1,6 @@
 # DataMind · 数据分析 Agent
 
-**v0.7 · 60 题销售问答评测**　[版本记录](docs/CHANGELOG.md) · [Agent 循环](datamind/chat.py) · [查询记忆](datamind/memory.py) · [执行轨迹](datamind/trace.py) · [评分代码](benchmarks/grading.py)
+**v0.8 · 结构化回答核验与纠错**　[版本记录](docs/CHANGELOG.md) · [Agent 循环](datamind/chat.py) · [草稿核验](datamind/reflection.py) · [查询记忆](datamind/memory.py) · [评分代码](benchmarks/grading.py)
 
 > 5 月各城市销售额分别是多少？哪个城市最高，占全月多少？
 
@@ -15,6 +15,7 @@ DataMind 是一个 Python 命令行 Agent。模型选择工具，程序负责参
 | [main.py](main.py) | 程序入口、命令行参数和交互 |
 | [datamind/](datamind/) | [对话循环](datamind/chat.py)、[消息管理](datamind/messages.py)、[工具注册与执行](datamind/agent_tools.py)、[CSV 读取与分析](datamind/csv_analysis.py) |
 | [查询记忆](datamind/memory.py) 和 [相关测试](tests/test_memory.py) | 配对工具调用和结果，从本轮统计中提取可供追问参考的条件 |
+| [草稿核验](datamind/reflection.py) 和 [循环测试](tests/test_reflection_loop.py) | 检查 CSV 查询和 JSON 草稿，按错误类型要求模型补查或重答 |
 | [MCP 客户端](datamind/mcp_client.py) 和 [MCP 服务端](datamind/mcp_server.py) | 客户端启动子进程、发现和调用工具。服务端绑定一份 CSV，提供两个只读工具。 |
 | [examples/](examples/) | [CSV 问答](examples/demo_csv.py)、[多轮对话](examples/demo_chat.py)、[工具调用](examples/demo_tools.py)、[并发对比](examples/demo_concurrency.py) |
 | [benchmarks/](benchmarks/) | [60 道中文问答](benchmarks/questions.jsonl)、[批量评测](benchmarks/__main__.py)、[5 万行订单统计核验](benchmarks/verify_sales.py) |
@@ -34,6 +35,36 @@ python main.py --eval
 ```
 
 从旧版本升级时，在现有虚拟环境中重新安装 `requirements.txt` 以添加 [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)。没有 uv 时，可用 `python3.12 -m venv .venv` 创建环境，激活后运行 `python -m pip install -r requirements.txt`。
+
+### 复现一次纠错
+
+```bash
+python -m benchmarks --sample --inject-errors            # 预期 4/8，失败退出码为 1
+python -m benchmarks --sample --inject-errors --reflect  # 同一批故障，预期 8/8
+python -m benchmarks --reflect                          # 60 题正常回放，无故障注入
+```
+
+以上命令都无需密钥。回放用脚本模拟模型犯错和接收反馈后的动作，工具统计由真实 MCP 子进程完成。第一条命令故意保留错误，第二条命令只有在核验器发现错误并给出反馈后才会触发修正。
+
+| 题号 | 注入的错误 | 核验器要求的修正 | 追加模拟请求 |
+| --- | --- | --- | ---: |
+| A02 | 询问 5 月却查询 4 月，两个总额恰好相同 | 重新按 5 月查询并作答 | 2 |
+| B03 | 把平均金额多报了 1 元 | 对照原结果重答 | 1 |
+| C01 | 漏报一个城市 | 补齐分组 | 1 |
+| D01 | 直接累加分组，没有独立查总额 | 沿用筛选条件补查总额，再核对占比 | 2 |
+
+**运行时怎么判断要不要纠错**　`--reflect` 会暂存草稿。[review()](datamind/reflection.py) 只接收当前提问、草稿和本轮实际工具记录，检查月份、统计结果、分组完整性、占比分母及空值。它没有题号或标准答案。通过后才显示和保存回答。失败时，程序把一条具体反馈追加到临时请求，最多允许修正一次。重查后，旧查询留在本轮步骤记录里，评分和跨轮记忆只取重查后的证据。若修正失败，历史和查询记忆保持原样。
+
+**适用范围**　在线使用 `python main.py --mcp-csv benchmarks/orders.csv --reflect` 或 `python main.py --csv benchmarks/orders.csv --reflect`，需要密钥，可能产生费用。适合一项 CSV 统计及可选的同条件总额，输出单值、分组、总额与占比或空结果的 JSON。可用 `/trace` 查看核验与纠错事件。普通聊天保持原有的流式输出。核验器只识别显式数字月份和部分追问表达，假定月份列名为“月份”。它无法完整理解自然语言，可能漏掉选错城市、指标等错误，也可能要求模型重查已有充分依据的答案。
+
+**固定 8 题的一次对照**　两次 DeepSeek 实测使用相同的 8 题、相同提示和 `deepseek-flash`，未注入故障。所有通过数均由[独立评分器](benchmarks/grading.py)结合回答和工具证据判定。
+
+| 测试方式 | 关闭纠错 | 开启纠错 | 触发纠错 |
+| --- | --- | --- | --- |
+| DeepSeek 实测 | 8/8，24 次模型请求 | 8/8，26 次模型请求 | E01 触发 1 次月份核验 |
+| 预设四种错误的离线回放 | 4/8，24 次模拟请求 | 8/8，30 次模拟请求 | 4 次 |
+
+实测中开启纠错多用了两次请求，通过题数相同。E01 询问不存在的 8 月订单，核验器发现查询月份不一致，补查后通过。报告未保存草稿，无法据此判断修正前的回答是否会被评分器判错。样本小且只运行了一轮，没有证据表明模型整体准确率提高。离线回放用于验证指定错误能否触发预期分支。
 
 ### 从一道查错月份的题开始
 
@@ -65,7 +96,7 @@ python -m benchmarks.verify_sales  # 单独核对 5 万行模拟订单的统计�
 | E01–E10 | 10 | 无匹配、缺失、零值及部分分组全空 |
 | F01–F12 | 12 | 4 段三轮对话，含首问，考查条件继承、替换与指标切换 |
 
-**真实模型实测**　配置 DeepSeek 密钥后，`python -m benchmarks --live --sample` 运行固定 8 题，最多 32 次请求。`python -m benchmarks --live` 运行全量，最多 240 次请求。两者均会将测试问题、会话历史和工具结果发给 DeepSeek，可能产生费用。实测时模型只收到通用的输出格式要求和当前对话，独立完成工具选择。参考查询与答案留在评分端。模型生成等价但不符合指定查询形式的方案时，严格评分可能判为未通过。
+**真实模型实测**　配置 DeepSeek 密钥后，`python -m benchmarks --live --sample` 运行固定 8 题，最多 32 次请求。`python -m benchmarks --live` 运行全量，最多 240 次请求。加 `--reflect` 后上限分别为 48 和 360 次。`--live` 与 `--inject-errors` 不能同时使用。在线模式会将测试问题、会话历史和工具结果发给 DeepSeek，可能产生费用。实测时模型只收到通用的输出格式要求和当前对话，独立完成工具选择。参考查询与答案留在评分端。模型生成等价但不符合指定查询形式的方案时，严格评分可能判为未通过。
 
 **读报告**　两种模式都会在本地 `outputs/` 生成带时间戳的 JSON，分别标为 `offline` 和 `live`。按题号查看 `answer` 和 `evidence` 可以区分答错和查询依据不足。请求中断后跳过同一会话的后续追问，遇到 API 或网络异常则停止发出请求。未评分项保留在计划总数中。报告不保存密钥、原始回答或工具返回正文。
 
@@ -251,7 +282,7 @@ cp -n .env.example .env
 
 模型可以主动给出最终回答。程序另外设置三项限制，常量与判断都在 [chat.py](datamind/chat.py)。
 
-- 每个问题最多请求模型 5 次。第 5 次仍然可以正常回答，如果还要求调用工具，程序会直接停止。
+- 交互模式下首次作答最多请求模型 5 次。第 5 次仍然可以正常回答，如果还要求调用工具，程序会直接停止。启用 `--reflect` 时只有草稿核验失败才能追加最多 2 次请求，单题总上限为 7 次。
 - 单次回复最多包含 8 个工具调用。超出时整批不执行。
 - 连续两次请求的整批工具名和参数相同，第二批不再执行。比较时忽略调用 ID、参数键的顺序和 JSON 空白。交替调用不同工具或不断变更参数的情况由总次数限制处理。
 
