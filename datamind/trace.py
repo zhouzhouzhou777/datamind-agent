@@ -64,6 +64,10 @@ class Trace:
         return sum(e.attempt > 1 for e in self.events)
 
     @property
+    def tool_calls(self):
+        return sum(e.slot > 0 and e.attempt == 1 for e in self.events)
+
+    @property
     def reflection(self):
         return next((e.reflection for e in self.events if e.reflection), "")
 
@@ -85,8 +89,7 @@ class Trace:
     def render(self):
         if not self.events:
             return "暂无执行轨迹。"
-        calls = len(self.events) - self.requests - self.retries
-        lines = [f"模型请求 {self.requests} 次 ｜ 工具调用 {calls} 次 ｜ 额外重试 {self.retries} 次"]
+        lines = [f"模型请求 {self.requests} 次 ｜ 工具调用 {self.tool_calls} 次 ｜ 额外重试 {self.retries} 次"]
         for e in self.events:
             label = f"第 {e.step} 步  模型"
             if e.slot:

@@ -1,18 +1,39 @@
 # DataMind · 数据分析 Agent
 
-**v0.9 · 上下文压缩与 Token 用量统计**　[版本记录](docs/CHANGELOG.md) · [Agent 循环](datamind/chat.py) · [上下文预算](datamind/context.py) · [追问对照](benchmarks/context.py) · [评分代码](benchmarks/grading.py)
+**v1.0 · FastAPI + SSE 流式问答**　[接口与演示](docs/API.md) · [版本记录](docs/CHANGELOG.md) · [Agent 循环](datamind/chat.py) · [上下文预算](datamind/context.py) · [评分代码](benchmarks/grading.py)
 
 > 5 月各城市销售额分别是多少？哪个城市最高，占全月多少？
 
 用 [9 笔模拟销售记录](examples/sales.csv)演示，5 月共有 5 笔，销售额合计 **120 万元**。北京 60 万元，占 50%，广州 40 万元，上海 20 万元。
 
-DataMind 是一个 Python 命令行 Agent。模型选择工具，程序负责参数校验、并发调度、超时和结果回传。CSV 分析既可以直接调用本地函数，也可以通过 MCP 在独立进程中执行。两条路径共用 Pandas 统计和逐组复算逻辑。
+DataMind 是一个用 Python 实现的 CSV 数据分析 Agent。网页、HTTP 接口和命令行共用同一套多轮问答逻辑。模型选择工具，程序负责参数校验、并发调度、超时和结果回传。命令行可直接调用本地函数，网页通过 MCP 子进程执行只读统计。两条路径共用 Pandas 统计和逐组复算逻辑。
+
+## 本地演示
+
+使用 Python 3.12，在项目根目录运行以下命令。安装依赖后，演示无需密钥。
+
+```bash
+uv venv --python 3.12
+source .venv/bin/activate
+uv pip install -r requirements.txt
+python -m uvicorn datamind.api:app --host 127.0.0.1 --port 8010
+```
+
+打开[本地演示页](http://127.0.0.1:8010)，点击首题，再选“只看电脑呢？”。先观察工具执行和逐段回答，再看查询记忆如何保留月份和分组条件。还可以在回答中途点“停止回答”，检查上一轮历史是否保留。
+
+![离线演示中，先统计 5 月各城市销售额，再追问电脑销售额，右侧显示工具调用与查询记忆](docs/api-demo.png)
+
+默认使用模拟模型，仅支持页面列出的示例问题，统计由真实 MCP 工具完成。[接口说明](docs/API.md)提供 curl 示例、流式事件格式和 DeepSeek 在线模式的启动方法。服务使用单进程内存会话，适合本机演示。重启后历史清空。
+
+从旧版升级时，在原虚拟环境中重新执行安装依赖的命令即可。没有 uv 时，可用 `python3.12 -m venv .venv` 创建环境，激活后运行 `python -m pip install -r requirements.txt`。
 
 ## 项目结构
 
 | 位置 | 内容 |
 | --- | --- |
 | [main.py](main.py) | 程序入口、命令行参数和交互 |
+| [FastAPI](datamind/api.py) 和 [会话管理](datamind/sessions.py) | 创建与删除会话、查询历史、流式回答和断线清理 |
+| [演示页](examples/web/) 和 [离线模型](examples/demo_api.py) | 消费 SSE 事件，展示工具进度、占比与查询条件 |
 | [datamind/](datamind/) | [对话循环](datamind/chat.py)、[消息管理](datamind/messages.py)、[工具注册与执行](datamind/agent_tools.py)、[CSV 读取与分析](datamind/csv_analysis.py) |
 | [查询记忆](datamind/memory.py) 和 [相关测试](tests/test_memory.py) | 配对工具调用和结果，从本轮统计中提取可供追问参考的条件 |
 | [上下文预算](datamind/context.py) 和 [流式集成测试](tests/test_context_stream.py) | 按轮裁剪历史，保护本轮证据，逐次统计输入和输出 Token |
@@ -24,18 +45,13 @@ DataMind 是一个 Python 命令行 Agent。模型选择工具，程序负责参
 | [tests/](tests/) | [CSV 统计](tests/test_csv_analysis.py)、[会话隔离](tests/test_csv_session.py)、[并发](tests/test_concurrency.py)、[流式调用](tests/test_stream.py)等离线测试 |
 | [docs/](docs/) | [迭代记录](docs/CHANGELOG.md) |
 
-## 离线体验
+## 离线评测
 
-使用 Python 3.12。在项目根目录运行以下命令，安装依赖后，离线演示无需密钥。
+命令行入口仍可单独使用。运行以下命令查看两轮销售问答和一次模拟连接故障。
 
 ```bash
-uv venv --python 3.12
-source .venv/bin/activate
-uv pip install -r requirements.txt
 python main.py --eval
 ```
-
-从旧版本升级时，在现有虚拟环境中重新安装 `requirements.txt` 以添加 [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)。没有 uv 时，可用 `python3.12 -m venv .venv` 创建环境，激活后运行 `python -m pip install -r requirements.txt`。
 
 ### 49 轮之后还能追问吗
 
@@ -297,7 +313,7 @@ cp -n .env.example .env
 ## 一轮对话如何运行
 
 1. [messages.py](datamind/messages.py) 的 `new_history()` 为每个会话新建一份消息列表。使用列表能保留同一个角色的多次发言。
-2. [chat.py](datamind/chat.py) 的 `chat_turn()` 复制历史列表，将本轮问题和可用的查询条件一起追加到副本。此处只追加新消息，不修改旧字典，所以浅拷贝就够了。
+2. [chat.py](datamind/chat.py) 的 `stream_turn()` 复制历史列表，将本轮问题和可用的查询条件一起追加到副本。命令行的 `chat_turn()` 和 API 的 `events()` 共用这个生成器。
 3. [main.py](main.py) 在多轮输入之间复用同一个事件循环和 `AsyncOpenAI` 客户端。`stream_reply()` 每次请求前用 [fit_context()](datamind/context.py) 选择要发送的历史，再用 `async for` 逐个读取流式事件，`yield` 将正文片段交给外层循环打印。
 4. 收到 `tool_calls` 时，程序按 `index` 拼好每次调用的参数，再按工具名查找本地函数或 MCP 工具。参数校验失败时会把错误交给模型，允许它修改参数。每个结果通过 `tool_call_id` 对应到原调用。
 5. 收到 `stop` 且正文有效时，才把问题和本轮显示的回答写入会话。工具消息只在当前问题的临时上下文中保存。连接中断或触发限制时，本轮不会写入历史。

@@ -3,6 +3,8 @@
 import asyncio
 import json
 import math
+from contextlib import aclosing
+from dataclasses import dataclass
 
 from .agent_tools import MAX_CONCURRENCY, REGISTRY, TOOLS, RemoteTool, execute_tool, tool_definitions
 from .context import DEFAULT_CONTEXT_BUDGET, fit_context
@@ -15,6 +17,16 @@ MAX_STEPS = 5
 MAX_CALLS_PER_STEP = 8
 TOOL_TIMEOUT = 10.0
 RETRY_DELAY = 0.1
+
+
+@dataclass(frozen=True)
+class ToolUpdate:
+    """面向调用方的工具进度。只公开注册名和批次位置。"""
+
+    step: int
+    slot: int
+    name: str
+    status: str
 
 
 def collect_call(calls, delta):
@@ -99,8 +111,9 @@ async def run_tools(
 async def stream_reply(
     client, model, messages, *, registry=REGISTRY, max_steps=MAX_STEPS,
     trace=None, final_only=False, turn=None, reflect=False, context_budget=DEFAULT_CONTEXT_BUDGET,
+    include_tools=False,
 ):
-    """普通对话逐段输出。纠错模式只输出通过本轮工具核验的最终 JSON。"""
+    """默认只输出文本。可选工具进度，纠错模式会隐藏未通过核验的文本。"""
     if type(max_steps) is not int or max_steps < 1:
         raise ValueError("模型请求上限必须为正整数。")
     request = messages.copy()
@@ -195,7 +208,16 @@ async def stream_reply(
 
         # 先保存模型发出的整批调用，然后为每个 id 追加一条执行结果。
         request.append({"role": "assistant", "content": content, "tool_calls": calls})
+        if include_tools:
+            names = [call["function"]["name"] for call in calls]
+            names = [name if name in registry else "unknown" for name in names]
+            for slot, name in enumerate(names, 1):
+                yield ToolUpdate(step, slot, name, "started")
         results = await run_tools(calls, registry=registry, trace=trace, step=step)
+        if include_tools:
+            for slot, (name, result) in enumerate(zip(names, results, strict=True), 1):
+                status = "failed" if result["content"].startswith("错误：") else "completed"
+                yield ToolUpdate(step, slot, name, status)
         if turn is not None:
             turn.record_batch(step, calls, results)
         request.extend(results)
@@ -203,24 +225,24 @@ async def stream_reply(
             yield "\n"
 
 
-async def chat_turn(history, question, reply, *, memory=None, display=True):
-    """流式展示回答。启用查询记忆时，返回本轮的工具记录供评测使用。"""
+async def stream_turn(history, question, reply, *, memory=None, turn=None):
+    """供 CLI 和 HTTP 共用。只有正常消费完所有片段时，才提交本轮记忆和问答。"""
     # 用临时列表发送请求，失败时保留上一次完整对话。
     request = history.copy()
     if memory is None:
-        turn = None
         add_message(request, "user", question)
         stream = reply(request)
     else:
-        turn = TurnMemory()
+        turn = turn if turn is not None else TurnMemory()
         add_message(request, "user", memory.build_question(question))
         stream = reply(request, turn=turn)
 
     parts = []
-    async for text in stream:
-        if display:
-            print(text, end="", flush=True)
-        parts.append(text)
+    async with aclosing(stream):
+        async for item in stream:
+            if isinstance(item, str):
+                parts.append(item)
+            yield item
 
     answer = "".join(parts)
     if not answer.strip():
@@ -230,4 +252,13 @@ async def chat_turn(history, question, reply, *, memory=None, display=True):
         memory.commit(turn)
     add_message(history, "user", question)
     add_message(history, "assistant", answer)
+
+
+async def chat_turn(history, question, reply, *, memory=None, display=True):
+    """流式展示回答。启用查询记忆时，返回本轮的工具记录供评测使用。"""
+    turn = TurnMemory() if memory is not None else None
+    async with aclosing(stream_turn(history, question, reply, memory=memory, turn=turn)) as stream:
+        async for item in stream:
+            if display and isinstance(item, str):
+                print(item, end="", flush=True)
     return turn
