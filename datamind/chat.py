@@ -5,6 +5,7 @@ import json
 import math
 
 from .agent_tools import MAX_CONCURRENCY, REGISTRY, TOOLS, RemoteTool, execute_tool, tool_definitions
+from .context import DEFAULT_CONTEXT_BUDGET, fit_context
 from .memory import TurnMemory
 from .messages import add_message
 from .reflection import REPAIR_STEPS, Issue, ReflectionError, review
@@ -97,12 +98,13 @@ async def run_tools(
 
 async def stream_reply(
     client, model, messages, *, registry=REGISTRY, max_steps=MAX_STEPS,
-    trace=None, final_only=False, turn=None, reflect=False,
+    trace=None, final_only=False, turn=None, reflect=False, context_budget=DEFAULT_CONTEXT_BUDGET,
 ):
     """普通对话逐段输出。纠错模式只输出通过本轮工具核验的最终 JSON。"""
     if type(max_steps) is not int or max_steps < 1:
         raise ValueError("模型请求上限必须为正整数。")
     request = messages.copy()
+    current_start = len(request) - 1  # 后续的核验反馈也用 user 角色，不能据此重置起点。
     if reflect:
         final_only = True
         turn = turn if turn is not None else TurnMemory()
@@ -117,12 +119,18 @@ async def stream_reply(
     step = 0
     while step < limit:
         step += 1
+        window = fit_context(request, tools, current_start=current_start, budget=context_budget)
         with trace.track(step) as event:
+            event.estimated_before = window.estimated_before
+            event.estimated_after = window.estimated_after
+            event.dropped_turns = window.dropped_turns
+            event.summarized_turns = window.summarized_turns
             stream = await client.chat.completions.create(
                 model=model,
-                messages=request,
+                messages=window.messages,
                 tools=tools,
                 stream=True,
+                stream_options={"include_usage": True},
                 extra_body={"thinking": {"type": "disabled"}},
             )
             pending = {}
@@ -130,6 +138,7 @@ async def stream_reply(
             finish_reason = None
             async with stream:
                 async for chunk in stream:
+                    event.record_usage(getattr(chunk, "usage", None))
                     if not chunk.choices:
                         continue
                     choice = chunk.choices[0]

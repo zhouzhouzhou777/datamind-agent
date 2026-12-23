@@ -13,6 +13,7 @@ from openai import APIError, APIStatusError, AsyncOpenAI
 
 from datamind.agent_tools import REGISTRY, RemoteTool, csv_registry
 from datamind.chat import chat_turn, stream_reply
+from datamind.context import DEFAULT_CONTEXT_BUDGET
 from datamind.csv_analysis import CsvError, load_csv
 from datamind.mcp_client import McpStartupError, open_csv_mcp
 from datamind.memory import SessionMemory
@@ -84,7 +85,8 @@ async def interactive(reply, *, registry=REGISTRY, csv_enabled=False, trace=None
             print(f"\n{exc}本轮未保存。")
 
 
-async def chat_session(client, model, tools, *, csv_enabled, reflect=False):
+async def chat_session(client, model, tools, *, csv_enabled, reflect=False,
+                       context_budget=DEFAULT_CONTEXT_BUDGET):
     # MCP 的连接、提问和关闭都在同一任务中进行，整个会话只启动一次服务。
     async with tools as registry:
         trace = Trace()
@@ -92,15 +94,18 @@ async def chat_session(client, model, tools, *, csv_enabled, reflect=False):
             print("在线分析会将列名、筛选条件、分组值和统计结果发给 DeepSeek。")
         if reflect:
             print("结构化统计模式，只显示核验通过的 JSON。纠错最多追加 2 次模型请求，可用 /trace 查看。")
-        print(f"DataMind · {model}｜每次提问会将当前会话历史发送给 DeepSeek。")
+        policy = f"每次请求输入预算约 {context_budget} Token" if context_budget else "已关闭历史压缩"
+        print(f"DataMind · {model}｜会话上下文将发送给 DeepSeek，{policy}。")
 
         def reply(messages, *, turn=None):
-            return stream_reply(client, model, messages, registry=registry, trace=trace, turn=turn, reflect=reflect)
+            return stream_reply(client, model, messages, registry=registry, trace=trace,
+                                turn=turn, reflect=reflect, context_budget=context_budget)
 
         await interactive(reply, registry=registry, csv_enabled=csv_enabled, trace=trace, reflect=reflect)
 
 
-async def run_online(key, model, tools, *, csv_enabled, evaluate=False, reflect=False):
+async def run_online(key, model, tools, *, csv_enabled, evaluate=False, reflect=False,
+                     context_budget=DEFAULT_CONTEXT_BUDGET):
     async with AsyncOpenAI(
         api_key=key, base_url="https://api.deepseek.com", timeout=60, max_retries=0,
         http_client=httpx.AsyncClient(follow_redirects=False),
@@ -112,7 +117,8 @@ async def run_online(key, model, tools, *, csv_enabled, evaluate=False, reflect=
             if not await evaluate_sales(client, model):
                 raise SystemExit("在线评测未全部通过。")
         else:
-            await chat_session(client, model, tools, csv_enabled=csv_enabled, reflect=reflect)
+            await chat_session(client, model, tools, csv_enabled=csv_enabled, reflect=reflect,
+                               context_budget=context_budget)
 
 
 def main():
@@ -128,7 +134,16 @@ def main():
     demos.add_argument("--csv", type=Path, metavar="FILE", help="在线分析指定 CSV，工具结果将发送给模型")
     demos.add_argument("--mcp-csv", type=Path, metavar="FILE", help="通过本地 MCP 服务在线分析指定 CSV")
     parser.add_argument("--reflect", action="store_true", help="对 CSV 统计的 JSON 回答进行核验，最多纠错一次")
+    parser.add_argument("--context-budget", type=int, metavar="N",
+                        help=f"交互对话每次请求的估算输入 Token 上限，默认 {DEFAULT_CONTEXT_BUDGET}，0 关闭压缩")
     args = parser.parse_args()
+    if args.context_budget is None:
+        args.context_budget = DEFAULT_CONTEXT_BUDGET
+    elif args.context_budget < 0:
+        parser.error("--context-budget 必须是非负整数。")
+    elif any((args.demo, args.demo_tools, args.demo_concurrency, args.demo_csv,
+              args.demo_mcp, args.eval, args.eval_live)):
+        parser.error("--context-budget 仅适用于交互对话。")
     if args.reflect and not (args.csv or args.mcp_csv):
         parser.error("--reflect 需与 --csv 或 --mcp-csv 一起使用。")
     if args.eval:
@@ -182,7 +197,7 @@ def main():
     try:
         asyncio.run(run_online(
             key, model, tools, csv_enabled=bool(args.csv or args.mcp_csv), evaluate=args.eval_live,
-            reflect=args.reflect,
+            reflect=args.reflect, context_budget=args.context_budget,
         ))
     except McpStartupError as exc:
         raise SystemExit(str(exc)) from None

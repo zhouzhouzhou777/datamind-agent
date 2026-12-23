@@ -1,6 +1,6 @@
 # DataMind · 数据分析 Agent
 
-**v0.8 · 结构化回答核验与纠错**　[版本记录](docs/CHANGELOG.md) · [Agent 循环](datamind/chat.py) · [草稿核验](datamind/reflection.py) · [查询记忆](datamind/memory.py) · [评分代码](benchmarks/grading.py)
+**v0.9 · 上下文压缩与 Token 用量统计**　[版本记录](docs/CHANGELOG.md) · [Agent 循环](datamind/chat.py) · [上下文预算](datamind/context.py) · [追问对照](benchmarks/context.py) · [评分代码](benchmarks/grading.py)
 
 > 5 月各城市销售额分别是多少？哪个城市最高，占全月多少？
 
@@ -15,6 +15,7 @@ DataMind 是一个 Python 命令行 Agent。模型选择工具，程序负责参
 | [main.py](main.py) | 程序入口、命令行参数和交互 |
 | [datamind/](datamind/) | [对话循环](datamind/chat.py)、[消息管理](datamind/messages.py)、[工具注册与执行](datamind/agent_tools.py)、[CSV 读取与分析](datamind/csv_analysis.py) |
 | [查询记忆](datamind/memory.py) 和 [相关测试](tests/test_memory.py) | 配对工具调用和结果，从本轮统计中提取可供追问参考的条件 |
+| [上下文预算](datamind/context.py) 和 [流式集成测试](tests/test_context_stream.py) | 按轮裁剪历史，保护本轮证据，逐次统计输入和输出 Token |
 | [草稿核验](datamind/reflection.py) 和 [循环测试](tests/test_reflection_loop.py) | 检查 CSV 查询和 JSON 草稿，按错误类型要求模型补查或重答 |
 | [MCP 客户端](datamind/mcp_client.py) 和 [MCP 服务端](datamind/mcp_server.py) | 客户端启动子进程、发现和调用工具。服务端绑定一份 CSV，提供两个只读工具。 |
 | [examples/](examples/) | [CSV 问答](examples/demo_csv.py)、[多轮对话](examples/demo_chat.py)、[工具调用](examples/demo_tools.py)、[并发对比](examples/demo_concurrency.py) |
@@ -35,6 +36,29 @@ python main.py --eval
 ```
 
 从旧版本升级时，在现有虚拟环境中重新安装 `requirements.txt` 以添加 [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)。没有 uv 时，可用 `python3.12 -m venv .venv` 创建环境，激活后运行 `python -m pip install -r requirements.txt`。
+
+### 49 轮之后还能追问吗
+
+运行 `python -m benchmarks.context` 即可离线对照。[脚本](benchmarks/context.py)用题库 A01 至 E10 的 48 组问答和 F01 预置 49 轮模拟历史。最后一问是“5 月各城市的总销量分别是多少件？”，两组都接着问 F02 **“只看电脑呢？”**。待测题的参考查询和答案只用于评分。模拟历史无需逐轮请求模型。
+
+两组使用相同的查询记忆、提示词、CSV 和两个只读 MCP 工具。离线回放从发出的消息里读取上次的统计列、月份和分组，再加上品类条件，用实际工具结果作答。正确结果为北京 4 件、上海 2 件、广州 2 件、杭州 1 件。[评分器](benchmarks/grading.py)还会检查本轮是否真的按这些条件查询过。
+
+**一次 DeepSeek 实测**　`python -m benchmarks.context --live` 会发送模拟问答和工具结果，可能产生费用。每组最多 4 次请求，合计最多 8 次，关闭模型请求自动重试和草稿纠错。下表记录了 `deepseek-flash` 在同一追问上的一次对照，所有数字均来自接口返回的用量。
+
+| 历史处理 | 第一次输入 | 第二次输入 | 累计输入 Token | 累计输出 Token | 回答和工具证据 |
+| --- | ---: | ---: | ---: | ---: | --- |
+| 发送完整历史 | 2,846 | 3,130 | 5,976 | 130 | 均通过 |
+| 每次预算 2,200，触发压缩 | 1,302 | 1,586 | 2,888 | 130 | 均通过 |
+
+这一次追问累计少输入 **3,088 Token（51.7%）**。两组各请求模型 2 次。测试特意调低预算来触发压缩，默认预算下这段问答可完整发送。该比例仅描述单个样本的输入量，无法推算其他任务的准确率、平均节省幅度或账单降幅。
+
+**在交互模式中使用**　`python main.py --mcp-csv benchmarks/orders.csv --context-budget 2200` 需要密钥。每次发送请求前都估算输入，默认预算为 8192，设为 0 可关闭压缩。工具返回数据或模型收到核验反馈后，会重新检查预算。
+
+1. 本地 `/history` 保留完整问答。请求能放下时原样发送。
+2. 超出预算时，优先保留系统提示、工具定义、带查询记忆的本轮问题，连同本轮所有工具调用、结果和纠错消息。若仅这些内容就超限，在发送该次请求前停止，本轮不写入历史。
+3. 在剩余空间里，从近到远保留最多 3 轮完整问答。再向前查看 6 轮，摘录不超过 80 字符的旧问题，空间不足时优先舍弃更早的问题。摘录使用普通消息，不包含旧答案。整个过程无需额外调用模型。若追问依赖更早的细节，建议在问题中重述条件。
+
+**如何读用量**　`/trace` 显示本轮累计估算和服务端用量。[本地估算](datamind/context.py)参照 [DeepSeek 字符估算说明](https://api-docs.deepseek.com/zh-cn/quick_start/token_usage/)，将消息和工具定义转为紧凑 JSON，按 ASCII 字符 0.3、其他字符 0.6 粗估。预算只约束估算输入量，实际分词可能有偏差。实测值按[流式响应](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/)每次请求的最后一份完整 `usage` 累加。任一请求缺少用量时，累计实测值留空。对照报告写入 `outputs/context-*.json`，仅含设置、评分和用量等统计信息。
 
 ### 复现一次纠错
 
@@ -135,7 +159,7 @@ python -m benchmarks.verify_sales  # 单独核对 5 万行模拟订单的统计�
 2. **提取查询条件**　收到完整回答后，`SessionMemory.commit()` 从本轮通过复算的聚合调用中提取参数。相同条件下的总额和分组统计合并为一份，保留分组列。跨轮最多保留一份条件，不保存原始工具结果。
 3. **重新查询**　`build_question()` 在临时请求中附上条件。离线回放从中读取月份和分组，增加“产品=电脑”后重新统计。在线时由模型判断是否沿用，提示词要求优先遵循本次问题。程序不会强行修改模型发出的参数。
 
-没有有效统计或回答中断时，保留上次条件。若同时比较多个不同条件，例如 4 月和 5 月，或条件序列化后超过 1024 个字符，则清除这份记忆。问答历史仍随每轮请求发送，可能包含过去的数字。记忆仅在当前会话内有效，退出后不写入磁盘。
+没有有效统计或回答中断时，保留上次条件。若同时比较多个不同条件，例如 4 月和 5 月，或条件序列化后超过 1024 个字符，则清除这份记忆。输入预算允许时，请求中仍会包含过去的问答和数字。记忆仅在当前会话内有效，退出后不写入磁盘。
 
 ### 如何读执行轨迹
 
@@ -264,7 +288,7 @@ cp -n .env.example .env
 | 本地命令 | 行为 |
 | --- | --- |
 | `/tools` | 显示本次会话的工具名称和来源，不请求模型 |
-| `/trace` | 查看最近一次提问的执行轨迹，不请求模型 |
+| `/trace` | 查看最近一次提问的执行轨迹、历史压缩情况和 Token 用量，不请求模型 |
 | `/memory` | 查看当前会话记住的 CSV 查询条件，不请求模型 |
 | `/history` | 逐行显示系统提示和已完成的问答 |
 | `/clear` | 清空问答历史、查询记忆和轨迹，保留系统提示和本次加载的数据集 |
@@ -274,7 +298,7 @@ cp -n .env.example .env
 
 1. [messages.py](datamind/messages.py) 的 `new_history()` 为每个会话新建一份消息列表。使用列表能保留同一个角色的多次发言。
 2. [chat.py](datamind/chat.py) 的 `chat_turn()` 复制历史列表，将本轮问题和可用的查询条件一起追加到副本。此处只追加新消息，不修改旧字典，所以浅拷贝就够了。
-3. [main.py](main.py) 在多轮输入之间复用同一个事件循环和 `AsyncOpenAI` 客户端。`stream_reply()` 用 `async for` 逐个读取流式事件，`yield` 将正文片段交给外层循环立即打印。
+3. [main.py](main.py) 在多轮输入之间复用同一个事件循环和 `AsyncOpenAI` 客户端。`stream_reply()` 每次请求前用 [fit_context()](datamind/context.py) 选择要发送的历史，再用 `async for` 逐个读取流式事件，`yield` 将正文片段交给外层循环打印。
 4. 收到 `tool_calls` 时，程序按 `index` 拼好每次调用的参数，再按工具名查找本地函数或 MCP 工具。参数校验失败时会把错误交给模型，允许它修改参数。每个结果通过 `tool_call_id` 对应到原调用。
 5. 收到 `stop` 且正文有效时，才把问题和本轮显示的回答写入会话。工具消息只在当前问题的临时上下文中保存。连接中断或触发限制时，本轮不会写入历史。
 

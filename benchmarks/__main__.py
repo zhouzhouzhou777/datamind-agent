@@ -69,6 +69,7 @@ async def evaluate(cases, client, model, registry, *, reflect=False):
             "status": status, "answer": answer, "evidence": evidence,
             "reflection": trace.reflection,
             "requests": trace.requests, "retries": trace.retries,
+            "tokens": trace.token_stats(),
             "elapsed_ms": round((perf_counter() - start) * 1000, 1),
         })
         if status != "通过" and trace.requests:
