@@ -8,11 +8,12 @@ from unittest.mock import patch
 
 import httpx
 
-from datamind import api, sessions
-from datamind.agent_tools import csv_tools
-from datamind.csv_analysis import load_csv
-from examples import demo_api
-from examples.demo_tools import event
+from datamind.api import routes as api
+from datamind.api import sessions
+from datamind.demo import model as demo_api
+from datamind.demo.fake_stream import event
+from datamind.tools.csv_analysis import load_csv
+from datamind.tools.registry import csv_tools
 
 
 @asynccontextmanager
@@ -54,7 +55,7 @@ async def ask(client, headers, question=demo_api.FIRST):
 
 class ApiTests(unittest.IsolatedAsyncioTestCase):
     async def test_demo_uses_mcp_streams_text_and_inherits_filters(self):
-        with patch.object(api, "dotenv_values") as load_env:
+        with patch("datamind.config.dotenv_values") as load_env:
             async with service(mcp=True) as client:
                 self.assertEqual((await client.get("/health")).json(), {"status": "ok", "mode": "demo"})
                 headers = await create(client)
@@ -182,9 +183,9 @@ class ApiTests(unittest.IsolatedAsyncioTestCase):
             return real_client(**kwargs)
 
         with (
-            patch.object(api, "dotenv_values", return_value={}),
+            patch("datamind.config.dotenv_values", return_value={}),
             patch.dict(os.environ, DEEPSEEK_API_KEY="offline"),
-            patch.object(api, "httpx", wraps=httpx) as api_http,
+            patch("datamind.config.httpx", wraps=httpx) as api_http,
         ):
             api_http.AsyncClient.side_effect = offline_only
             async with service(mode="live") as client:

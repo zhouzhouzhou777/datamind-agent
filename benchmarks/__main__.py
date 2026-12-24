@@ -3,21 +3,20 @@
 import argparse
 import asyncio
 import json
-import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import partial
 from time import perf_counter
 
 import httpx
-from dotenv import load_dotenv
-from openai import APIError, AsyncOpenAI
+from openai import APIError
 
-from datamind.chat import chat_turn, stream_reply
-from datamind.mcp_client import McpStartupError, open_csv_mcp
-from datamind.memory import SessionMemory
-from datamind.messages import new_history
-from datamind.reflection import REPAIR_STEPS, ReflectionError
-from datamind.trace import Trace
+from datamind.agent.chat import chat_turn, stream_reply
+from datamind.agent.reflection import REPAIR_STEPS, ReflectionError
+from datamind.agent.trace import Trace
+from datamind.config import create_client, load_model_config
+from datamind.conversation.memory import SessionMemory
+from datamind.conversation.messages import new_history
+from datamind.mcp.client import McpStartupError, open_csv_mcp
 
 from .grading import DATA, check_answer, check_evidence, load_cases
 from .replay import Replay
@@ -107,7 +106,7 @@ def report(records, mode, model, *, reflect=False, inject_errors=False):
         print(f"本次样本严格通过率 {summary['passed'] / summary['scheduled']:.1%}")
     source = "DeepSeek" if mode == "live" else "模拟模型"
     print(f"{source}请求 {summary['requests']} 次 ｜ 工具重试 {summary['retries']} 次")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     result = {
         "mode": mode, "model": model, "timestamp": now.isoformat(),
         "reflect": reflect, "inject_errors": inject_errors,
@@ -127,25 +126,22 @@ async def run(*, live=False, sample=False, reflect=False, inject_errors=False):
     cases = load_cases(sample)
     print("草稿核验与纠错", "开启" if reflect else "关闭")
     if live:
-        load_dotenv(DATA.parent / ".env")
-        key = os.getenv("DEEPSEEK_API_KEY", "").strip()
-        if not key:
+        config = load_model_config()
+        if config is None:
             raise SystemExit("在线评测需配置 DEEPSEEK_API_KEY。")
-        model = os.getenv("DEEPSEEK_MODEL", "").strip() or "deepseek-flash"
-        url = "https://api.deepseek.com"
+        model = config.model
         transport = None
         budget = len(cases) * (MAX_REQUESTS + (REPAIR_STEPS if reflect else 0))
         print(f"DeepSeek 实测，共 {len(cases)} 题，最多 {budget} 次请求，可能产生费用。")
     else:
-        key, model, url = "offline", "replay", "https://example.invalid"
+        config, model = None, "replay"
         transport = httpx.MockTransport(Replay(cases, inject_errors=inject_errors))
         print(f"离线回放 {len(cases)} 题，预设工具选择，真实 MCP 统计。通过数不代表模型准确率。")
         if inject_errors:
             print("已注入四种预设错误，分别为错月、抄错数值、漏组和漏查总额。")
     async with (
         open_csv_mcp(DATA / "orders.csv") as registry,
-        AsyncOpenAI(api_key=key, base_url=url, timeout=60, max_retries=0,
-                    http_client=httpx.AsyncClient(transport=transport, follow_redirects=False)) as client,
+        create_client(config, transport=transport) as client,
     ):
         records = await evaluate(cases, client, model, registry, reflect=reflect)
     return report(records, "live" if live else "offline", model,

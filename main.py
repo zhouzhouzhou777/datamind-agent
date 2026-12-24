@@ -2,23 +2,22 @@
 
 import argparse
 import asyncio
-import os
 import signal
 from contextlib import nullcontext
 from pathlib import Path
 
 import httpx
-from dotenv import load_dotenv
-from openai import APIError, APIStatusError, AsyncOpenAI
+from openai import APIError, APIStatusError
 
-from datamind.agent_tools import REGISTRY, RemoteTool, csv_registry
-from datamind.chat import chat_turn, stream_reply
-from datamind.context import DEFAULT_CONTEXT_BUDGET
-from datamind.csv_analysis import CsvError, load_csv
-from datamind.mcp_client import McpStartupError, open_csv_mcp
-from datamind.memory import SessionMemory
-from datamind.messages import new_history, print_history
-from datamind.trace import Trace
+from datamind.agent.chat import chat_turn, stream_reply
+from datamind.agent.trace import Trace
+from datamind.config import create_client, load_model_config
+from datamind.conversation.context import DEFAULT_CONTEXT_BUDGET
+from datamind.conversation.memory import SessionMemory
+from datamind.conversation.messages import new_history, print_history
+from datamind.mcp.client import McpStartupError, open_csv_mcp
+from datamind.tools.csv_analysis import CsvError, load_csv
+from datamind.tools.registry import REGISTRY, RemoteTool, csv_registry
 
 
 def read_question():
@@ -104,12 +103,10 @@ async def chat_session(client, model, tools, *, csv_enabled, reflect=False,
         await interactive(reply, registry=registry, csv_enabled=csv_enabled, trace=trace, reflect=reflect)
 
 
-async def run_online(key, model, tools, *, csv_enabled, evaluate=False, reflect=False,
+async def run_online(config, tools, *, csv_enabled, evaluate=False, reflect=False,
                      context_budget=DEFAULT_CONTEXT_BUDGET):
-    async with AsyncOpenAI(
-        api_key=key, base_url="https://api.deepseek.com", timeout=60, max_retries=0,
-        http_client=httpx.AsyncClient(follow_redirects=False),
-    ) as client:
+    model = config.model
+    async with create_client(config) as client:
         if evaluate:
             from examples.evaluate import evaluate_sales
 
@@ -189,14 +186,12 @@ def main():
         print(f"已加载 {len(dataset.frame)} 行。")
     elif args.mcp_csv is not None:
         tools = open_csv_mcp(args.mcp_csv)
-    load_dotenv(Path(__file__).with_name(".env"))
-    key = os.getenv("DEEPSEEK_API_KEY", "").strip()
-    if not key:
+    config = load_model_config()
+    if config is None:
         raise SystemExit("请在项目的 .env 中设置 DEEPSEEK_API_KEY，或运行 python main.py --demo。")
-    model = os.getenv("DEEPSEEK_MODEL", "").strip() or "deepseek-flash"
     try:
         asyncio.run(run_online(
-            key, model, tools, csv_enabled=bool(args.csv or args.mcp_csv), evaluate=args.eval_live,
+            config, tools, csv_enabled=bool(args.csv or args.mcp_csv), evaluate=args.eval_live,
             reflect=args.reflect, context_budget=args.context_budget,
         ))
     except McpStartupError as exc:

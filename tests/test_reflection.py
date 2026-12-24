@@ -10,10 +10,10 @@ from unittest.mock import patch
 
 from benchmarks import __main__ as runner
 from benchmarks.grading import DATA
-from datamind.csv_analysis import load_csv
-from datamind.memory import ToolStep, TurnMemory
-from datamind.reflection import Issue, review
-from examples.demo_tools import event, tool_delta
+from datamind.agent.reflection import Issue, review
+from datamind.conversation.memory import ToolStep, TurnMemory
+from datamind.demo.fake_stream import event, tool_delta
+from datamind.tools.csv_analysis import load_csv
 from tests.test_csv_session import run_session
 
 
@@ -82,7 +82,7 @@ class ReviewTests(unittest.TestCase):
 
 class ReflectionBenchmarkTests(unittest.IsolatedAsyncioTestCase):
     async def test_live_rejects_injection_before_loading_env(self):
-        with patch.object(runner, "load_dotenv") as load, self.assertRaises(SystemExit):
+        with patch.object(runner, "load_model_config") as load, self.assertRaises(SystemExit):
             await runner.run(live=True, sample=True, inject_errors=True)
         load.assert_not_called()
 
@@ -90,7 +90,7 @@ class ReflectionBenchmarkTests(unittest.IsolatedAsyncioTestCase):
         with (
             tempfile.TemporaryDirectory() as folder,
             patch.object(runner, "REPORT_DIR", Path(folder)),
-            patch.object(runner, "load_dotenv") as load,
+            patch.object(runner, "load_model_config") as load,
             redirect_stdout(StringIO()),
         ):
             self.assertFalse(await runner.run(sample=True, inject_errors=True))

@@ -13,11 +13,11 @@ from openai import AsyncOpenAI
 
 import main
 from benchmarks import context
-from datamind.agent_tools import csv_tools
-from datamind.context import ContextBudgetError, estimate_tokens, fit_context
-from datamind.csv_analysis import load_csv
-from datamind.memory import SessionMemory
-from examples.demo_tools import event, tool_delta
+from datamind.conversation.context import ContextBudgetError, estimate_tokens, fit_context
+from datamind.conversation.memory import SessionMemory
+from datamind.demo.fake_stream import event, tool_delta
+from datamind.tools.csv_analysis import load_csv
+from datamind.tools.registry import csv_tools
 
 
 class ContextTests(unittest.TestCase):
@@ -77,7 +77,7 @@ class ContextBenchmarkTests(unittest.IsolatedAsyncioTestCase):
         with (
             tempfile.TemporaryDirectory() as folder,
             patch.object(context, "REPORT_DIR", Path(folder)),
-            patch.object(context, "load_dotenv") as load_env,
+            patch.object(context, "load_model_config") as load_env,
             redirect_stdout(StringIO()),
         ):
             self.assertTrue(await context.run())

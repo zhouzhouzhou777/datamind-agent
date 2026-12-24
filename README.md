@@ -1,6 +1,6 @@
 # DataMind · 数据分析 Agent
 
-**v1.0 · FastAPI + SSE 流式问答**　[接口与演示](docs/API.md) · [版本记录](docs/CHANGELOG.md) · [Agent 循环](datamind/chat.py) · [上下文预算](datamind/context.py) · [评分代码](benchmarks/grading.py)
+**FastAPI + SSE 流式问答**　[项目结构](#项目结构) · [接口与演示](docs/API.md) · [版本记录](docs/CHANGELOG.md) · [Agent 循环](datamind/agent/chat.py) · [评分代码](benchmarks/grading.py)
 
 > 5 月各城市销售额分别是多少？哪个城市最高，占全月多少？
 
@@ -29,21 +29,20 @@ python -m uvicorn datamind.api:app --host 127.0.0.1 --port 8010
 
 ## 项目结构
 
-| 位置 | 内容 |
-| --- | --- |
-| [main.py](main.py) | 程序入口、命令行参数和交互 |
-| [FastAPI](datamind/api.py) 和 [会话管理](datamind/sessions.py) | 创建与删除会话、查询历史、流式回答和断线清理 |
-| [演示页](examples/web/) 和 [离线模型](examples/demo_api.py) | 消费 SSE 事件，展示工具进度、占比与查询条件 |
-| [datamind/](datamind/) | [对话循环](datamind/chat.py)、[消息管理](datamind/messages.py)、[工具注册与执行](datamind/agent_tools.py)、[CSV 读取与分析](datamind/csv_analysis.py) |
-| [查询记忆](datamind/memory.py) 和 [相关测试](tests/test_memory.py) | 配对工具调用和结果，从本轮统计中提取可供追问参考的条件 |
-| [上下文预算](datamind/context.py) 和 [流式集成测试](tests/test_context_stream.py) | 按轮裁剪历史，保护本轮证据，逐次统计输入和输出 Token |
-| [草稿核验](datamind/reflection.py) 和 [循环测试](tests/test_reflection_loop.py) | 检查 CSV 查询和 JSON 草稿，按错误类型要求模型补查或重答 |
-| [MCP 客户端](datamind/mcp_client.py) 和 [MCP 服务端](datamind/mcp_server.py) | 客户端启动子进程、发现和调用工具。服务端绑定一份 CSV，提供两个只读工具。 |
-| [examples/](examples/) | [CSV 问答](examples/demo_csv.py)、[多轮对话](examples/demo_chat.py)、[工具调用](examples/demo_tools.py)、[并发对比](examples/demo_concurrency.py) |
-| [benchmarks/](benchmarks/) | [60 道中文问答](benchmarks/questions.jsonl)、[批量评测](benchmarks/__main__.py)、[5 万行订单统计核验](benchmarks/verify_sales.py) |
-| [轨迹和评测测试](tests/test_trace.py) | 重试次数、并发名额、取消传播、轨迹隐私、评分规则和模型请求预算 |
-| [tests/](tests/) | [CSV 统计](tests/test_csv_analysis.py)、[会话隔离](tests/test_csv_session.py)、[并发](tests/test_concurrency.py)、[流式调用](tests/test_stream.py)等离线测试 |
-| [docs/](docs/) | [迭代记录](docs/CHANGELOG.md) |
+第一次读代码，可以跟着“只看电脑呢？”这条追问走一遍。先看 [API 如何接收问题](datamind/api/routes.py)，再看 [stream_turn 如何组织一轮对话](datamind/agent/chat.py)，最后看 [SessionMemory 如何保留月份和分组](datamind/conversation/memory.py)。
+
+| `datamind/` 下的目录 | 主要职责 | 关键文件 |
+| --- | --- | --- |
+| [api/](datamind/api/) | 接收 HTTP 请求、隔离会话、发送 SSE 事件 | [routes.py](datamind/api/routes.py)、[sessions.py](datamind/api/sessions.py) |
+| [agent/](datamind/agent/) | 驱动模型与工具循环、核验回答、记录轨迹 | [chat.py](datamind/agent/chat.py)、[reflection.py](datamind/agent/reflection.py)、[trace.py](datamind/agent/trace.py) |
+| [conversation/](datamind/conversation/) | 构造消息、记忆查询条件、控制上下文预算、约定回答格式 | [messages.py](datamind/conversation/messages.py)、[memory.py](datamind/conversation/memory.py)、[context.py](datamind/conversation/context.py)、[structured.py](datamind/conversation/structured.py) |
+| [tools/](datamind/tools/) | 注册工具、校验参数、执行 CSV 统计、识别错误 | [registry.py](datamind/tools/registry.py)、[csv_analysis.py](datamind/tools/csv_analysis.py)、[errors.py](datamind/tools/errors.py) |
+| [mcp/](datamind/mcp/) | 启动子进程、发现和调用只读工具 | [client.py](datamind/mcp/client.py)、[server.py](datamind/mcp/server.py) |
+| [demo/](datamind/demo/) | 模拟离线模型决策、生成流式响应片段 | [model.py](datamind/demo/model.py)、[fake_stream.py](datamind/demo/fake_stream.py) |
+
+[main.py](main.py) 是命令行入口。[config.py](datamind/config.py) 提供共享模型配置。网页仍用 `datamind.api:app` 启动，旧的 `python -m datamind.mcp_server` 入口也可继续使用。自己编写的脚本请按表中的新路径导入，例如 `from datamind.agent.chat import stream_reply`。
+
+仓库另有 [网页和命令行示例](examples/)、[60 道中文问答](benchmarks/questions.jsonl)、[批量评测](benchmarks/__main__.py)、[5 万行订单核验](benchmarks/verify_sales.py) 和 [离线测试](tests/)。
 
 ## 离线评测
 
@@ -74,7 +73,7 @@ python main.py --eval
 2. 超出预算时，优先保留系统提示、工具定义、带查询记忆的本轮问题，连同本轮所有工具调用、结果和纠错消息。若仅这些内容就超限，在发送该次请求前停止，本轮不写入历史。
 3. 在剩余空间里，从近到远保留最多 3 轮完整问答。再向前查看 6 轮，摘录不超过 80 字符的旧问题，空间不足时优先舍弃更早的问题。摘录使用普通消息，不包含旧答案。整个过程无需额外调用模型。若追问依赖更早的细节，建议在问题中重述条件。
 
-**如何读用量**　`/trace` 显示本轮累计估算和服务端用量。[本地估算](datamind/context.py)参照 [DeepSeek 字符估算说明](https://api-docs.deepseek.com/zh-cn/quick_start/token_usage/)，将消息和工具定义转为紧凑 JSON，按 ASCII 字符 0.3、其他字符 0.6 粗估。预算只约束估算输入量，实际分词可能有偏差。实测值按[流式响应](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/)每次请求的最后一份完整 `usage` 累加。任一请求缺少用量时，累计实测值留空。对照报告写入 `outputs/context-*.json`，仅含设置、评分和用量等统计信息。
+**如何读用量**　`/trace` 显示本轮累计估算和服务端用量。[本地估算](datamind/conversation/context.py)参照 [DeepSeek 字符估算说明](https://api-docs.deepseek.com/zh-cn/quick_start/token_usage/)，将消息和工具定义转为紧凑 JSON，按 ASCII 字符 0.3、其他字符 0.6 粗估。预算只约束估算输入量，实际分词可能有偏差。实测值按[流式响应](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/)每次请求的最后一份完整 `usage` 累加。任一请求缺少用量时，累计实测值留空。对照报告写入 `outputs/context-*.json`，仅含设置、评分和用量等统计信息。
 
 ### 复现一次纠错
 
@@ -93,9 +92,9 @@ python -m benchmarks --reflect                          # 60 题正常回放，�
 | C01 | 漏报一个城市 | 补齐分组 | 1 |
 | D01 | 直接累加分组，没有独立查总额 | 沿用筛选条件补查总额，再核对占比 | 2 |
 
-**运行时怎么判断要不要纠错**　`--reflect` 会暂存草稿。[review()](datamind/reflection.py) 只接收当前提问、草稿和本轮实际工具记录，检查月份、统计结果、分组完整性、占比分母及空值。它没有题号或标准答案。通过后才显示和保存回答。失败时，程序把一条具体反馈追加到临时请求，最多允许修正一次。重查后，旧查询留在本轮步骤记录里，评分和跨轮记忆只取重查后的证据。若修正失败，历史和查询记忆保持原样。
+**运行时怎么判断要不要纠错**　`--reflect` 会暂存草稿。[review()](datamind/agent/reflection.py) 只接收当前提问、草稿和本轮实际工具记录，检查月份、统计结果、分组完整性、占比分母及空值。它没有题号或标准答案。通过后才显示和保存回答。失败时，程序把一条具体反馈追加到临时请求，最多允许修正一次。重查后，旧查询留在本轮步骤记录里，评分和跨轮记忆只取重查后的证据。若修正失败，历史和查询记忆保持原样。
 
-**适用范围**　在线使用 `python main.py --mcp-csv benchmarks/orders.csv --reflect` 或 `python main.py --csv benchmarks/orders.csv --reflect`，需要密钥，可能产生费用。适合一项 CSV 统计及可选的同条件总额，输出单值、分组、总额与占比或空结果的 JSON。可用 `/trace` 查看核验与纠错事件。普通聊天保持原有的流式输出。核验器只识别显式数字月份和部分追问表达，假定月份列名为“月份”。它无法完整理解自然语言，可能漏掉选错城市、指标等错误，也可能要求模型重查已有充分依据的答案。
+**适用范围**　在线使用 `python main.py --mcp-csv benchmarks/orders.csv --reflect` 或 `python main.py --csv benchmarks/orders.csv --reflect`，需要密钥，可能产生费用。适合一项 CSV 统计及可选的同条件总额，输出单值、分组、总额与占比或空结果的 JSON。可用 `/trace` 查看核验与纠错事件。普通聊天保持原有的流式输出。核验器从问题和各个筛选值中提取数字月份，可以识别 `05月`、`2026-05` 等写法。它只识别部分追问表达，可能漏掉选错城市、指标等错误，也可能要求模型重查已有充分依据的答案。
 
 **固定 8 题的一次对照**　两次 DeepSeek 实测使用相同的 8 题、相同提示和 `deepseek-flash`，未注入故障。所有通过数均由[独立评分器](benchmarks/grading.py)结合回答和工具证据判定。
 
@@ -171,7 +170,7 @@ python -m benchmarks.verify_sales  # 单独核对 5 万行模拟订单的统计�
 }
 ```
 
-1. **记录本轮调用**　[对话循环](datamind/chat.py)为每个 CSV 问题新建 `TurnMemory`。每批工具执行完，`record_batch()` 按 `tool_call_id` 将参数和最终结果配对。重试过程在 `/trace` 中查看。
+1. **记录本轮调用**　[对话循环](datamind/agent/chat.py)为每个 CSV 问题新建 `TurnMemory`。每批工具执行完，`record_batch()` 按 `tool_call_id` 将参数和最终结果配对。重试过程在 `/trace` 中查看。
 2. **提取查询条件**　收到完整回答后，`SessionMemory.commit()` 从本轮通过复算的聚合调用中提取参数。相同条件下的总额和分组统计合并为一份，保留分组列。跨轮最多保留一份条件，不保存原始工具结果。
 3. **重新查询**　`build_question()` 在临时请求中附上条件。离线回放从中读取月份和分组，增加“产品=电脑”后重新统计。在线时由模型判断是否沿用，提示词要求优先遵循本次问题。程序不会强行修改模型发出的参数。
 
@@ -205,12 +204,12 @@ python -m benchmarks.verify_sales  # 单独核对 5 万行模拟订单的统计�
 
 ### Agent 如何发现工具
 
-1. 用户指定 CSV 文件。客户端用当前虚拟环境的 Python 启动 `datamind.mcp_server`，通过标准输入输出（stdio）通信。服务端读取一次文件，后续提问复用这份数据。
+1. 用户指定 CSV 文件。客户端用当前虚拟环境的 Python 启动 `datamind.mcp.server`，通过标准输入输出（stdio）通信。服务端读取一次文件，后续提问复用这份数据。
 2. 客户端完成 `initialize` 握手，按页执行 `tools/list`，读取工具名、描述和参数结构。若工具重名、分页游标重复或握手与发现超过 15 秒，程序会停止启动。
-3. [工具注册表](datamind/agent_tools.py)将发现的工具加入本次会话，和四个基础函数一起生成模型可用的工具清单。模型通过 Function Calling 请求工具，程序依照注册表选择调用路径。
+3. [工具注册表](datamind/tools/registry.py)将发现的工具加入本次会话，和四个基础函数一起生成模型可用的工具清单。模型通过 Function Calling 请求工具，程序依照注册表选择调用路径。
 4. 本地函数直接执行。MCP 工具通过 `tools/call` 交给子进程，由服务端复用 Pydantic 校验参数。客户端优先读取结构化结果，Agent 通过 `tool_call_id` 把结果交回模型。
 
-在 [mcp_client.py](datamind/mcp_client.py) 中，`partial(call_mcp, session, tool.name)` 先绑定会话和工具名，实际调用时再传入参数。`@asynccontextmanager` 让 `open_csv_mcp()` 可以配合 `async with` 使用。执行到 `yield registry` 时，服务仍在运行，调用方可以连续提问。离开上下文后，`finally` 中的 `stack.aclose()` 依次关闭会话和传输。
+在 [mcp/client.py](datamind/mcp/client.py) 中，`partial(call_mcp, session, tool.name)` 先绑定会话和工具名，实际调用时再传入参数。`@asynccontextmanager` 让 `open_csv_mcp()` 可以配合 `async with` 使用。执行到 `yield registry` 时，服务仍在运行，调用方可以连续提问。离开上下文后，`finally` 中的 `stack.aclose()` 依次关闭会话和传输。
 
 可对照 [MCP 工具协议](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) 阅读代码。当前只启动项目内置的 CSV 服务，在**每次启动会话时**发现工具。会话期间不自动刷新清单，也不接受模型提供的命令或文件路径。进程分离方便独立运行工具，不能替代操作系统的权限隔离。
 
@@ -312,19 +311,19 @@ cp -n .env.example .env
 
 ## 一轮对话如何运行
 
-1. [messages.py](datamind/messages.py) 的 `new_history()` 为每个会话新建一份消息列表。使用列表能保留同一个角色的多次发言。
-2. [chat.py](datamind/chat.py) 的 `stream_turn()` 复制历史列表，将本轮问题和可用的查询条件一起追加到副本。命令行的 `chat_turn()` 和 API 的 `events()` 共用这个生成器。
-3. [main.py](main.py) 在多轮输入之间复用同一个事件循环和 `AsyncOpenAI` 客户端。`stream_reply()` 每次请求前用 [fit_context()](datamind/context.py) 选择要发送的历史，再用 `async for` 逐个读取流式事件，`yield` 将正文片段交给外层循环打印。
+1. [messages.py](datamind/conversation/messages.py) 的 `new_history()` 为每个会话新建一份消息列表。使用列表能保留同一个角色的多次发言。
+2. [chat.py](datamind/agent/chat.py) 的 `stream_turn()` 复制历史列表，将本轮问题和可用的查询条件一起追加到副本。命令行的 `chat_turn()` 和 API 的 `events()` 共用这个生成器。
+3. [main.py](main.py) 在多轮输入之间复用同一个事件循环和 `AsyncOpenAI` 客户端。`stream_reply()` 每次请求前用 [fit_context()](datamind/conversation/context.py) 选择要发送的历史，再用 `async for` 逐个读取流式事件，`yield` 将正文片段交给外层循环打印。
 4. 收到 `tool_calls` 时，程序按 `index` 拼好每次调用的参数，再按工具名查找本地函数或 MCP 工具。参数校验失败时会把错误交给模型，允许它修改参数。每个结果通过 `tool_call_id` 对应到原调用。
 5. 收到 `stop` 且正文有效时，才把问题和本轮显示的回答写入会话。工具消息只在当前问题的临时上下文中保存。连接中断或触发限制时，本轮不会写入历史。
 
 ### 循环何时停止
 
-模型可以主动给出最终回答。程序另外设置三项限制，常量与判断都在 [chat.py](datamind/chat.py)。
+模型可以主动给出最终回答。程序另外设置三项限制，常量与判断都在 [chat.py](datamind/agent/chat.py)。
 
 - 交互模式下首次作答最多请求模型 5 次。第 5 次仍然可以正常回答，如果还要求调用工具，程序会直接停止。启用 `--reflect` 时只有草稿核验失败才能追加最多 2 次请求，单题总上限为 7 次。
 - 单次回复最多包含 8 个工具调用。超出时整批不执行。
-- 连续两次请求的整批工具名和参数相同，第二批不再执行。比较时忽略调用 ID、参数键的顺序和 JSON 空白。交替调用不同工具或不断变更参数的情况由总次数限制处理。
+- 同一轮里出现过的整批工具名和参数再次出现时，程序停止执行。例如先查 A、再查 B、又查 A，第三批会被拦截。比较时忽略调用 ID、参数键的顺序和 JSON 空白。持续变更参数的情况由总次数限制处理。
 
 可对照 DeepSeek 官方的[工具调用说明](https://api-docs.deepseek.com/zh-cn/guides/tool_calls/)和[流式响应格式](https://api-docs.deepseek.com/zh-cn/api/create-chat-completion/)阅读代码。
 

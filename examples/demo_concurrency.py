@@ -4,8 +4,8 @@ import asyncio
 from time import perf_counter
 from unittest.mock import patch
 
-from datamind.agent_tools import MAX_CONCURRENCY, REGISTRY, ToolArgs
-from datamind.chat import run_tools
+from datamind.agent.chat import run_tools
+from datamind.tools.registry import MAX_CONCURRENCY, REGISTRY, ToolArgs
 
 
 async def measure(limit):

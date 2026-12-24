@@ -8,7 +8,7 @@ from unittest.mock import patch
 import httpx
 
 from datamind import api
-from examples import demo_api
+from datamind.demo import model as demo_api
 from tests.test_api import ask, create, parse_events, service
 
 

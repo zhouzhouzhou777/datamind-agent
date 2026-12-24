@@ -8,11 +8,11 @@ from pathlib import Path
 import httpx
 from openai import AsyncOpenAI
 
-from datamind.agent_tools import RemoteTool, csv_registry
-from datamind.chat import stream_reply
-from datamind.csv_analysis import load_csv
-from datamind.messages import add_message, new_history
-from examples.demo_tools import event, tool_delta
+from datamind.agent.chat import stream_reply
+from datamind.conversation.messages import add_message, new_history
+from datamind.demo.fake_stream import event, tool_delta
+from datamind.tools.csv_analysis import load_csv
+from datamind.tools.registry import RemoteTool, csv_registry
 
 
 def summarize(cities, month):
@@ -85,7 +85,7 @@ async def demo(*, use_mcp=False):
     path = Path(__file__).with_name("sales.csv")
     print("离线演示 · 模拟模型响应，本地分析示例数据 sales.csv")
     if use_mcp:
-        from datamind.mcp_client import open_csv_mcp
+        from datamind.mcp.client import open_csv_mcp
 
         async with open_csv_mcp(path) as registry:
             names = [name for name, tool in registry.items() if isinstance(tool, RemoteTool)]

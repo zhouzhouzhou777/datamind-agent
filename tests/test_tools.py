@@ -1,7 +1,7 @@
 import unittest
 from datetime import datetime
 
-from datamind.agent_tools import TOOLS, execute_tool
+from datamind.tools.registry import TOOLS, execute_tool
 
 
 class ToolTests(unittest.IsolatedAsyncioTestCase):

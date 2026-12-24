@@ -8,11 +8,16 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from functools import partial
 from pathlib import Path
 
-from mcp import ClientSession, StdioServerParameters
+import anyio
+from mcp import ClientSession, McpError, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from mcp.types import PaginatedRequestParams
+from mcp.types import CONNECTION_CLOSED, PaginatedRequestParams
 
-from .agent_tools import REGISTRY, RemoteTool
+from datamind.config import ROOT
+from datamind.tools.errors import ToolConnectionError, is_error, tool_error
+from datamind.tools.registry import REGISTRY, RemoteTool
+
+_TRANSPORT_ERRORS = (anyio.ClosedResourceError, anyio.BrokenResourceError, anyio.EndOfStream)
 
 
 class McpStartupError(RuntimeError):
@@ -20,15 +25,26 @@ class McpStartupError(RuntimeError):
 
 
 async def call_mcp(session, name, arguments):
-    """把 MCP 的结构化结果或文本转成 Agent 循环使用的一条 tool 消息内容。"""
-    result = await session.call_tool(name, arguments)
+    """把 MCP 的结构化结果或文本转成 Agent 循环使用的一条 tool 消息内容。
+
+    传输层断开统一转成 ToolConnectionError（ConnectionError 子类），
+    这样 run_tools 才能对只读工具触发重试，而不是落入通用异常分支。
+    """
+    try:
+        result = await session.call_tool(name, arguments)
+    except _TRANSPORT_ERRORS as exc:
+        raise ToolConnectionError("MCP 连接已断开。") from exc
+    except McpError as exc:
+        if exc.error.code == CONNECTION_CLOSED:
+            raise ToolConnectionError("MCP 连接已关闭。") from exc
+        raise
     text = "\n".join(block.text for block in result.content if block.type == "text")
     if result.isError:
         # 本地服务只对可以展示的错误使用这一前缀，隐藏协议栈的原始异常。
-        return text if text.startswith("错误：") else "错误：MCP 工具执行失败。"
+        return text if is_error(text) else tool_error("MCP 工具执行失败。")
     if result.structuredContent is not None:
         return json.dumps(result.structuredContent, ensure_ascii=False, allow_nan=False)
-    return text if text.strip() else "错误：MCP 工具没有返回可用结果。"
+    return text if text.strip() else tool_error("MCP 工具没有返回可用结果。")
 
 
 async def discover_tools(session):
@@ -70,8 +86,8 @@ async def open_csv_mcp(path):
     """启动固定的本地模块。文件路径只传给子进程，模型无法指定启动命令。"""
     server = StdioServerParameters(
         command=sys.executable,
-        args=["-m", "datamind.mcp_server", "--", str(Path(path).absolute())],
-        cwd=Path(__file__).resolve().parents[1],
+        args=["-m", "datamind.mcp.server", "--", str(Path(path).absolute())],
+        cwd=ROOT,
     )
     # 先关闭会话再关闭传输。启动失败和用户中断时也会回收子进程。
     stack = AsyncExitStack()

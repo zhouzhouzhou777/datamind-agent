@@ -3,7 +3,7 @@
 import unittest
 from types import SimpleNamespace
 
-from datamind.trace import Trace
+from datamind.agent.trace import Trace
 
 
 class TokenTraceTests(unittest.TestCase):

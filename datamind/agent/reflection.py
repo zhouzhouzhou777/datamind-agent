@@ -5,8 +5,9 @@ import math
 import re
 from enum import Enum
 
-from .memory import TurnMemory
-from .structured import ERRORS, matches, rounded, unique_fields
+from datamind.conversation.memory import TurnMemory
+from datamind.conversation.structured import matches, rounded, unique_fields
+from datamind.tools.errors import error_code, is_error
 
 REPAIR_STEPS = 2  # 一次补查 + 一次重新回答
 
@@ -27,8 +28,29 @@ class ReflectionError(RuntimeError):
     """草稿经过一次修正仍未通过核验。"""
 
 
+_MONTH_PATTERNS = (
+    re.compile(r"(?<!\d)(0?[1-9]|1[0-2])\s*月"),                       # 5月、05 月、2026年5月
+    re.compile(r"(?<!\d)\d{4}\s*[-/.]\s*(0?[1-9]|1[0-2])(?!\d)"),     # 2026-05、2026/5、2026-05-01
+)
+
+
+def months_in(text):
+    """提取文本中出现的月份并归一化为整数，05月与5月视为同一个月。"""
+    if not isinstance(text, str):
+        return set()
+    return {int(m) for pattern in _MONTH_PATTERNS for m in pattern.findall(text)}
+
+
+def filter_months(filters):
+    """不依赖列名：月份可能放在“月份”“month”“日期”等任意列里。"""
+    found = set()
+    for value in filters.values():
+        found |= months_in(value)
+    return found
+
+
 def question_context(message):
-    """从临时消息中取出原问题，短追问可以沿用上次的月份。"""
+    """从临时消息中取出原问题，短追问可以沿用上次的月份。返回 (问题, 月份整数或 None)。"""
     previous = {}
     if message.startswith("{"):
         try:
@@ -39,12 +61,13 @@ def question_context(message):
                 message = data["question"]
         except (ValueError, KeyError, TypeError, RecursionError):
             pass
-    months = set(re.findall(r"(?<!\d)(0?[1-9]|1[0-2])\s*月", message))
-    month = next(iter(months)) + "月" if len(months) == 1 else None
+    months = months_in(message)
+    month = next(iter(months)) if len(months) == 1 else None
     if not months and any(
         word in message for word in ("只看", "其中", "不变", "沿用", "仍然", "同样")
     ):
-        month = previous.get("月份")
+        inherited = filter_months(previous)
+        month = next(iter(inherited)) if len(inherited) == 1 else None
     return message, month
 
 
@@ -76,14 +99,13 @@ def review(message: str, draft: str, turn: TurnMemory) -> Issue | None:
     # 必须有目标月份的工具证据，不能仅靠总额相同放行。
     errors = []
     for step in turn.evidence:
-        if step.result.startswith("错误：") and (query := step.aggregate_query()) is not None:
-            for code, prefix in ERRORS.items():
-                if step.result.startswith(prefix):
-                    errors.append((query, code))
+        if is_error(step.result) and (query := step.aggregate_query()) is not None:
+            if (code := error_code(step.result)) is not None:
+                errors.append((query, code))
     queries = [q for q, _ in verified] + [q for q, _ in errors]
     if not queries:
         return Issue.QUERY
-    if month and any(q.filters.get("月份") != month for q in queries):
+    if month and any(filter_months(q.filters) != {month} for q in queries):
         return Issue.MONTH
     try:
         answer = json.loads(draft, object_pairs_hook=unique_fields)

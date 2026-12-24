@@ -7,9 +7,9 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from datamind.csv_analysis import load_csv
-from datamind.memory import MAX_QUERY_CHARS, SessionMemory, TurnMemory
-from datamind.trace import Trace
+from datamind.agent.trace import Trace
+from datamind.conversation.memory import MAX_QUERY_CHARS, SessionMemory, TurnMemory
+from datamind.tools.csv_analysis import load_csv
 from examples.evaluate import CASES, EXPECTED_FILTERS, grade, offline
 
 

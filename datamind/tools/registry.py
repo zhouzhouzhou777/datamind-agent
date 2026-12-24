@@ -14,6 +14,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from .csv_analysis import CsvError
+from .errors import tool_error
 
 MAX_CONCURRENCY = 3
 # 超时不会终止已经运行的同步函数，固定线程数可以限制它们占用的资源。
@@ -118,7 +119,7 @@ TOOLS = tool_definitions(REGISTRY)
 async def execute_tool(name, arguments, *, registry=REGISTRY):
     """把结果或可供模型纠错的错误信息作为文本返回。"""
     if name not in registry:
-        return "错误：工具不存在，请选择已提供的工具。"
+        return tool_error("工具不存在，请选择已提供的工具。")
     entry = registry[name]
     if isinstance(entry, RemoteTool):
         try:
@@ -127,14 +128,14 @@ async def execute_tool(name, arguments, *, registry=REGISTRY):
                 raise ValueError
             json.dumps(kwargs, allow_nan=False)  # 不把 NaN 或无穷值传给 MCP。
         except (TypeError, ValueError):
-            return "错误：工具参数必须是有效的 JSON 对象。"
+            return tool_error("工具参数必须是有效的 JSON 对象。")
         return await entry.call(kwargs)
 
     function, schema = entry
     try:
         kwargs = schema.model_validate_json(arguments).model_dump()
     except ValidationError:
-        return "错误：请按工具定义检查 JSON、参数名、类型和取值。"
+        return tool_error("请按工具定义检查 JSON、参数名、类型和取值。")
 
     try:
         if inspect.iscoroutinefunction(function):
@@ -146,6 +147,6 @@ async def execute_tool(name, arguments, *, registry=REGISTRY):
             return result
         return json.dumps(result, allow_nan=False, ensure_ascii=False)
     except CsvError as exc:
-        return f"错误：{exc}"
+        return tool_error(str(exc))
     except (OverflowError, ValueError):
-        return "错误：计算结果超出支持的数值范围。"
+        return tool_error("计算结果超出支持的数值范围。")

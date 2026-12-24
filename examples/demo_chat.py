@@ -2,8 +2,8 @@
 
 import asyncio
 
-from datamind.chat import chat_turn
-from datamind.messages import new_history, print_history
+from datamind.agent.chat import chat_turn
+from datamind.conversation.messages import new_history, print_history
 
 
 async def demo():
@@ -15,7 +15,7 @@ async def demo():
         ("只看五月呢？", ["北京最高，", "60 万，高于上海的 20 万。"]),
     ]
     for question, parts in examples:
-        async def replay(request):
+        async def replay(request, parts=parts):
             print(f"本轮请求有 {len(request)} 条消息")
             print_history(request)
             print("本轮回复 → ", end="")

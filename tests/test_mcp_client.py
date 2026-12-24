@@ -6,9 +6,9 @@ from unittest.mock import AsyncMock, call
 
 from mcp.types import CallToolResult, ListToolsResult, PaginatedRequestParams, TextContent, Tool, ToolAnnotations
 
-from datamind.agent_tools import REGISTRY, execute_tool, tool_definitions
-from datamind.chat import run_tools
-from datamind.mcp_client import McpStartupError, discover_tools
+from datamind.agent.chat import run_tools
+from datamind.mcp.client import McpStartupError, discover_tools
+from datamind.tools.registry import REGISTRY, execute_tool, tool_definitions
 
 
 def page(*names, cursor=None):

@@ -11,12 +11,12 @@ from pathlib import Path
 import httpx
 from openai import AsyncOpenAI
 
-from datamind.agent_tools import csv_registry
-from datamind.chat import chat_turn, stream_reply
-from datamind.csv_analysis import load_csv
-from datamind.memory import SessionMemory
-from datamind.messages import new_history
-from examples.demo_tools import event, tool_delta
+from datamind.agent.chat import chat_turn, stream_reply
+from datamind.conversation.memory import SessionMemory
+from datamind.conversation.messages import new_history
+from datamind.demo.fake_stream import event, tool_delta
+from datamind.tools.csv_analysis import load_csv
+from datamind.tools.registry import csv_registry
 
 QUESTION = "请汇总5月整月的销售额，单位为元。"
 ANSWER = '{"value":120000}'

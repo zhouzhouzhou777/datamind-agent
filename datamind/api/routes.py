@@ -1,5 +1,6 @@
 """本地 FastAPI 服务。运行 uvicorn datamind.api:app，默认全程离线。"""
 
+import logging
 import os
 from contextlib import aclosing, asynccontextmanager
 from dataclasses import asdict
@@ -9,60 +10,62 @@ from time import monotonic
 from typing import Annotated
 
 import httpx
-from dotenv import dotenv_values
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
-from openai import APIError, AsyncOpenAI
+from openai import APIError
 from pydantic import BaseModel, ConfigDict, Field
 from sse_starlette import EventSourceResponse, JSONServerSentEvent
 
-from examples import demo_api
-from .chat import ToolUpdate, stream_reply, stream_turn
-from .context import DEFAULT_CONTEXT_BUDGET, ContextBudgetError
-from .mcp_client import open_csv_mcp
-from .reflection import ReflectionError
-from .sessions import MAX_TURNS, Session, SessionStore
-from .trace import Trace
+from datamind.agent.chat import ToolUpdate, stream_reply, stream_turn
+from datamind.agent.reflection import ReflectionError
+from datamind.agent.trace import Trace
+from datamind.config import ROOT, create_client, load_model_config
+from datamind.conversation.context import DEFAULT_CONTEXT_BUDGET, ContextBudgetError
+from datamind.demo import model as demo_api
+from datamind.mcp.client import McpStartupError, open_csv_mcp
 
-ROOT = Path(__file__).resolve().parents[1]
+from .sessions import MAX_TURNS, Session, SessionStore
+
+logger = logging.getLogger(__name__)
 WEB = ROOT / "examples" / "web"
 SAMPLE = ROOT / "examples" / "sales.csv"
+CSV_TOOLS = ("inspect_csv", "aggregate_csv")
 
 
 @asynccontextmanager
 async def lifespan(app):
     """进程共享一个模型客户端和一个只读 MCP 连接，问答与记忆按会话分开。"""
     mode = os.getenv("DATAMIND_MODE", "demo")
-    budget = int(os.getenv("DATAMIND_CONTEXT_BUDGET", str(DEFAULT_CONTEXT_BUDGET)))
+    try:
+        budget = int(os.getenv("DATAMIND_CONTEXT_BUDGET", str(DEFAULT_CONTEXT_BUDGET)))
+    except ValueError:
+        raise ValueError("DATAMIND_CONTEXT_BUDGET 必须是非负整数。") from None
     if budget < 0:
         raise ValueError("DATAMIND_CONTEXT_BUDGET 必须是非负整数。")
     if mode == "demo":
-        key, model, url = "offline", "demo", "https://example.invalid"
+        config, model = None, "demo"
         transport = httpx.MockTransport(demo_api.respond)
         path = SAMPLE
     elif mode == "live":
-        config = {**dotenv_values(ROOT / ".env"), **os.environ}
-        key = (config.get("DEEPSEEK_API_KEY") or "").strip()
-        if not key:
+        config = load_model_config()
+        if config is None:
             raise RuntimeError("在线模式需配置 DEEPSEEK_API_KEY。")
-        model = (config.get("DEEPSEEK_MODEL") or "").strip() or "deepseek-flash"
-        url, transport = "https://api.deepseek.com", None
+        model, transport = config.model, None
         path = Path(os.getenv("DATAMIND_CSV", str(SAMPLE)))
     else:
         raise ValueError("DATAMIND_MODE 只能是 demo 或 live。")
 
-    async with (
-        open_csv_mcp(path) as tools,
-        AsyncOpenAI(api_key=key, base_url=url, timeout=60, max_retries=0,
-                    http_client=httpx.AsyncClient(transport=transport, follow_redirects=False)) as client,
-    ):
+    async with open_csv_mcp(path) as tools, create_client(config, transport=transport) as client:
+        missing = [name for name in CSV_TOOLS if name not in tools]
+        if missing:
+            raise McpStartupError("CSV 服务缺少必需的工具：" + "、".join(missing))
         app.state.mode = mode
         app.state.store = SessionStore()
         app.state.reply = partial(
             stream_reply, client, model, context_budget=budget, include_tools=True,
-            registry={name: tools[name] for name in ("inspect_csv", "aggregate_csv")},
+            registry={name: tools[name] for name in CSV_TOOLS},
         )
         yield
 
@@ -86,6 +89,9 @@ class SessionOptions(BaseModel):
     reflect: bool = False
 
 
+DEFAULT_SESSION_OPTIONS = SessionOptions()
+
+
 class Question(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
     question: str = Field(min_length=1, max_length=2000, examples=[demo_api.FIRST])
@@ -104,7 +110,7 @@ async def invalid_request(request, exc):
 
 
 @app.post("/api/session", status_code=201)
-async def create_session(request: Request, response: Response, options: SessionOptions = SessionOptions()):
+async def create_session(request: Request, response: Response, options: SessionOptions = DEFAULT_SESSION_OPTIONS):
     """创建会话。后续请求将返回的 session_id 放在 X-Session-ID 请求头里。"""
     state = request.app.state
     key = state.store.create(options.reflect)
@@ -183,6 +189,8 @@ async def events(session, question, reply):
                     yield JSONServerSentEvent({"text": item}, event="delta")
     except Exception as exc:
         code, message = failure(exc)
+        # 日志只记录异常类型和堆栈，不记录问题原文。
+        logger.warning("会话第 %s 轮失败（%s）", session.turns + 1, code, exc_info=True)
         yield JSONServerSentEvent({"code": code, "message": message}, event="error")
         return
     yield JSONServerSentEvent({

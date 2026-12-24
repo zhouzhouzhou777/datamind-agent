@@ -6,9 +6,10 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
-from datamind.agent_tools import AggregateArgs
-from datamind.memory import TurnMemory
-from datamind.structured import ERRORS, matches, rounded, unique_fields
+from datamind.conversation.memory import TurnMemory
+from datamind.conversation.structured import matches, rounded, unique_fields
+from datamind.tools.errors import error_code
+from datamind.tools.registry import AggregateArgs
 
 DATA = Path(__file__).resolve().parent
 SAMPLE_IDS = ("A02", "B03", "C01", "D01", "E01", "F01", "F02", "F03")
@@ -47,7 +48,7 @@ def check_answer(text, expected):
 def check_error(case, turn):
     # 错误消息不能进入 verified_queries，需单独核对实际调用参数与错误类型。
     for step in turn.evidence:
-        if step.aggregate_query() == case.query and step.result.startswith(ERRORS[case.expected["error"]]):
+        if step.aggregate_query() == case.query and error_code(step.result) == case.expected["error"]:
             return "通过"
     return "缺少对应的空结果或全空列错误"
 

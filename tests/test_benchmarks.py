@@ -13,10 +13,10 @@ from openai import AsyncOpenAI
 
 from benchmarks import __main__ as runner
 from benchmarks.grading import DATA, check_answer, check_evidence, load_cases
-from datamind.agent_tools import csv_registry
-from datamind.csv_analysis import load_csv
-from datamind.memory import ToolStep, TurnMemory
-from examples.demo_tools import event, tool_delta
+from datamind.conversation.memory import ToolStep, TurnMemory
+from datamind.demo.fake_stream import event, tool_delta
+from datamind.tools.csv_analysis import load_csv
+from datamind.tools.registry import csv_registry
 
 CASES = {case.id: case for case in load_cases()}
 DATASET = load_csv(DATA / "orders.csv")
@@ -110,7 +110,7 @@ class RunnerTests(unittest.IsolatedAsyncioTestCase):
     async def test_full_offline_replay_uses_mcp_without_loading_keys(self):
         with (
             tempfile.TemporaryDirectory() as folder,
-            patch.object(runner, "load_dotenv") as load_env,
+            patch.object(runner, "load_model_config") as load_env,
             patch.object(runner, "REPORT_DIR", Path(folder)),
             redirect_stdout(StringIO()),
         ):

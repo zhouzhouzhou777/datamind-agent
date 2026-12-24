@@ -8,8 +8,8 @@ from unittest.mock import patch
 import httpx
 from openai import AsyncOpenAI
 
-from datamind.chat import MAX_CALLS_PER_STEP, MAX_STEPS, stream_reply
-from examples.demo_tools import event, tool_delta
+from datamind.agent.chat import MAX_CALLS_PER_STEP, MAX_STEPS, stream_reply
+from datamind.demo.fake_stream import event, tool_delta
 
 
 class StreamTests(unittest.IsolatedAsyncioTestCase):
@@ -106,7 +106,7 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(assistant["role"], "assistant")
         calls = assistant["tool_calls"]
         self.assertEqual([call["id"] for call in calls], ["call_A", "call_B"])
-        for call, args in zip(calls, [{"a": 10, "b": 20}, {"a": 3, "b": 4}]):
+        for call, args in zip(calls, [{"a": 10, "b": 20}, {"a": 3, "b": 4}], strict=True):
             self.assertEqual(call["function"]["name"], "calculate_sum")
             self.assertEqual(json.loads(call["function"]["arguments"]), args)
 
@@ -126,7 +126,7 @@ class StreamTests(unittest.IsolatedAsyncioTestCase):
             + "data: [DONE]\n\n"
         )
         second = event({"content": "完成"}, "stop") + "data: [DONE]\n\n"
-        with patch("datamind.chat.execute_tool", new=execute):
+        with patch("datamind.agent.chat.execute_tool", new=execute):
             parts = await asyncio.wait_for(self.read_stream(first, second), timeout=3)
         self.assertEqual(parts, ["完成"])
         results = self.requests[1]["messages"][-2:]

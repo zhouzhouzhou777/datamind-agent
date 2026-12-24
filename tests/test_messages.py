@@ -2,7 +2,7 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 
-from datamind.messages import add_message, new_history, print_history
+from datamind.conversation.messages import add_message, new_history, print_history
 
 
 class MessageTests(unittest.TestCase):

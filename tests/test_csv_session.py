@@ -1,7 +1,6 @@
 """通过模拟的 HTTP 响应验证命令行会话实际发出的请求。"""
 
 import json
-import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -12,8 +11,9 @@ from unittest.mock import patch
 import httpx
 from openai import AsyncOpenAI
 
-from datamind.messages import new_history
-from examples.demo_tools import event, tool_delta
+from datamind.config import ModelConfig
+from datamind.conversation.messages import new_history
+from datamind.demo.fake_stream import event, tool_delta
 from main import main
 
 
@@ -29,9 +29,8 @@ def run_session(args, inputs, replies, *, output=None):
     client = AsyncOpenAI(api_key="offline", base_url="https://example.invalid", http_client=http)
     with (
         patch("sys.argv", ["main.py", *args]),
-        patch("main.load_dotenv"),
-        patch.dict(os.environ, {"DEEPSEEK_API_KEY": "offline"}),
-        patch("main.AsyncOpenAI", return_value=client),
+        patch("main.load_model_config", return_value=ModelConfig("offline", "deepseek-flash")),
+        patch("main.create_client", return_value=client),
         patch("builtins.input", side_effect=[*inputs, "/exit"]),
         redirect_stdout(output if output is not None else StringIO()),
     ):
@@ -127,7 +126,7 @@ class CsvSessionTests(unittest.TestCase):
         self.assertTrue({"inspect_csv", "aggregate_csv"}.isdisjoint(tools))
 
     def test_mcp_session_survives_clear_and_reuses_discovery(self):
-        from datamind.mcp_client import discover_tools
+        from datamind.mcp.client import discover_tools
 
         path = Path(__file__).resolve().parents[1] / "examples" / "sales.csv"
         replies = [
@@ -137,7 +136,7 @@ class CsvSessionTests(unittest.TestCase):
             + event({}, "tool_calls"),
             event({"content": "九条非空记录。"}, "stop"),
         ]
-        with patch("datamind.mcp_client.discover_tools", wraps=discover_tools) as discover:
+        with patch("datamind.mcp.client.discover_tools", wraps=discover_tools) as discover:
             requests = run_session(["--mcp-csv", str(path)], ["/tools", "多少行？", "/clear", "城市非空数？"], replies)
         discover.assert_awaited_once()
         self.assertEqual(len(requests), 4)

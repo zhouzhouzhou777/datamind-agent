@@ -10,10 +10,10 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from openai import AsyncOpenAI
 
-from datamind.agent_tools import RemoteTool
-from datamind.chat import run_tools
-from datamind.trace import Trace
-from examples.demo_tools import event, tool_delta
+from datamind.agent.chat import run_tools
+from datamind.agent.trace import Trace
+from datamind.demo.fake_stream import event, tool_delta
+from datamind.tools.registry import RemoteTool
 from examples.evaluate import CASES, evaluate_sales, grade
 from main import main
 
@@ -89,7 +89,7 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
         output = StringIO()
         with (
             patch("sys.argv", ["main.py", "--eval"]),
-            patch("main.load_dotenv") as load_env,
+            patch("main.load_model_config") as load_env,
             redirect_stdout(output),
         ):
             main()
@@ -109,8 +109,12 @@ class TraceTests(unittest.IsolatedAsyncioTestCase):
             if number == 4:
                 body = event({"content": json.dumps(CASES[0][1])}, "stop")
             else:
+                # 每次换一个条件：同一轮内重复出现过的调用会被防循环检测提前拦下。
                 city = "上海" if number % 2 else "北京"
-                args = {"column": "城市", "operation": "count", "filters": {"城市": city}}
+                args = {"column": "城市", "operation": "count", "filters": {"城市": city},
+                        "group_by": None if number < 3 else "城市"}
+                if number > 4:
+                    args["filters"]["城市"] += str(number)
                 body = tool_delta(0, json.dumps(args), str(number), name="aggregate_csv")
                 body += event({}, "tool_calls")
             return httpx.Response(

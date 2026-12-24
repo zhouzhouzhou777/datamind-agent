@@ -8,12 +8,12 @@ from functools import partial
 import httpx
 from openai import AsyncOpenAI
 
-from datamind.agent_tools import TOOLS
-from datamind.chat import chat_turn, stream_reply
-from datamind.context import ContextBudgetError, estimate_tokens
-from datamind.reflection import Issue, ReflectionError
-from datamind.trace import Trace
-from examples.demo_tools import event, tool_delta
+from datamind.agent.chat import chat_turn, stream_reply
+from datamind.agent.reflection import Issue, ReflectionError
+from datamind.agent.trace import Trace
+from datamind.conversation.context import ContextBudgetError, estimate_tokens
+from datamind.demo.fake_stream import event, tool_delta
+from datamind.tools.registry import TOOLS
 
 
 def usage_event(prompt, completion, *, stop=False):

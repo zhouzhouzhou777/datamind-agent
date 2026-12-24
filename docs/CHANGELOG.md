@@ -1,8 +1,19 @@
 # 迭代记录
 
+## v1.1 · 架构整理与可靠性修复
+
+- 按职责将 `datamind` 拆为 [六个子包](../README.md#项目结构)。同步更新命令行、评测、测试和打包配置，保留 `datamind.api:app` 和 `python -m datamind.mcp_server` 两个启动入口。
+- 核验不再写死“月份”列：`05月`、`2026-05`、`2026/5` 统一归一化为月份数字，月份可以出现在任意筛选列中。
+- MCP 子进程断开（`ClosedResourceError`、连接关闭的 `McpError`）统一转成 `ToolConnectionError`，只读工具的自动重试现在真正生效。
+- 新增 [errors.py](../datamind/tools/errors.py)：失败前缀、`no_match` / `all_missing` 文案和错误码识别只在一处定义，`CsvError` 带 `code`，核验与评测按错误码判断，不再匹配中文文案。
+- 新增 [config.py](../datamind/config.py)：CLI、HTTP 服务、评测脚本共用密钥/模型/接口地址读取与客户端创建，支持 `DEEPSEEK_BASE_URL`。
+- [离线模型](../datamind/demo/model.py)和 [SSE 片段构造](../datamind/demo/fake_stream.py)归入 `datamind.demo`，核心代码无需导入 `examples/` 下的 Python 脚本。网页和示例 CSV 随安装包一起分发。
+- 防重复调用从“相邻两批”扩展到“本轮出现过的所有批次”，可发现 A→B→A 震荡；CSV 工具说明按 registry 缓存；数值列解析结果按列缓存。
+- 工具执行异常与 SSE 失败写入 `datamind` 日志（不含问题原文），HTTP 服务缺少 CSV 工具时启动即报错。新增 `pyproject.toml`。
+
 ## v1.0 · FastAPI + SSE 流式问答
 
-- 增加 [FastAPI 服务](../datamind/api.py) 与[本机演示页](API.md)。默认使用模拟模型和真实 MCP 子进程，无需密钥。显式启用在线模式后可使用 DeepSeek 分析启动时选择的 CSV。
+- 增加 [FastAPI 服务](../datamind/api/routes.py) 与[本机演示页](API.md)。默认使用模拟模型和真实 MCP 子进程，无需密钥。显式启用在线模式后可使用 DeepSeek 分析启动时选择的 CSV。
 - 命令行和 HTTP 共用 `stream_turn()`。通过 SSE 分别发送工具进度、回答片段和用量，支持在浏览器中停止回答。完整问答才会写入会话。
 - 隔离会话历史和查询条件，同一会话只允许一轮问答进行。新增[接口测试](../tests/test_api.py)与[断线测试](../tests/test_api_stream.py)，覆盖请求冲突、会话过期、异常后恢复和多轮记忆。
 

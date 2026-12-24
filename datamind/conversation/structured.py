@@ -1,5 +1,7 @@
 """CSV 结构化问答的公共格式与数值规则，不包含评测数据。"""
 
+from datamind.tools.errors import CSV_ERROR_MESSAGES, error_signature
+
 FORMAT = (
     "本轮为结构化统计，最终只输出一个 JSON 对象，不要标题、解释、代码块或额外字段。"
     "按原题指定列与等值条件调用 aggregate_csv，每题都重新统计。"
@@ -10,10 +12,8 @@ FORMAT = (
     "部分分组无有效数值时该组填 null。不要编造补全、改换条件或省略分组。"
 )
 
-ERRORS = {
-    "no_match": "错误：没有符合条件的数据",
-    "all_missing": "错误：匹配行的目标列全部为空",
-}
+# 兼容旧接口：错误码 → 识别前缀。文案来源统一在 errors.CSV_ERROR_MESSAGES。
+ERRORS = {code: error_signature(code) for code in CSV_ERROR_MESSAGES}
 
 
 def unique_fields(pairs):

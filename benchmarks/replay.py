@@ -5,17 +5,15 @@ import math
 
 import httpx
 
-from datamind.structured import ERRORS, rounded
-from examples.demo_tools import event, tool_delta
+from datamind.conversation.structured import rounded
+from datamind.demo.fake_stream import event, tool_delta
+from datamind.tools.errors import error_code, is_error
 
 
 def answer_from_tools(tools, query, *, infer_total=False):
     raw = tools.get("fixed_query") or tools["query"]
-    if raw.startswith("错误："):
-        for code, prefix in ERRORS.items():
-            if raw.startswith(prefix):
-                return {"error": code}
-        return {"error": "unexpected"}
+    if is_error(raw):
+        return {"error": error_code(raw) or "unexpected"}
     rows = json.loads(raw)["results"]
     if "total" in tools or infer_total:
         # D01 的错误草稿直接累加分组数值，缺少独立的分母查询。

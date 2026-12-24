@@ -11,12 +11,12 @@ import json
 import random
 import sqlite3
 from contextlib import closing
-from decimal import Decimal, ROUND_HALF_EVEN
+from decimal import ROUND_HALF_EVEN, Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from datamind.chat import run_tools
-from datamind.mcp_client import open_csv_mcp
+from datamind.agent.chat import run_tools
+from datamind.mcp.client import open_csv_mcp
 
 MONTHS = tuple(f"{m}月" for m in range(1, 13))
 PRODUCTS = ("电脑", "手机", "耳机")

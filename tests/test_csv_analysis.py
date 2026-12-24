@@ -9,8 +9,8 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from datamind.agent_tools import csv_registry, execute_tool
-from datamind.csv_analysis import CsvError, load_csv
+from datamind.tools.csv_analysis import CsvError, load_csv
+from datamind.tools.registry import csv_registry, execute_tool
 from examples.demo_csv import demo
 
 
@@ -42,9 +42,9 @@ class CsvTests(unittest.IsolatedAsyncioTestCase):
             load_csv(self.path)
 
     def test_size_and_row_limits_reject_instead_of_truncating(self):
-        with patch("datamind.csv_analysis.MAX_BYTES", 2), self.assertRaisesRegex(CsvError, "MiB"):
+        with patch("datamind.tools.csv_analysis.MAX_BYTES", 2), self.assertRaisesRegex(CsvError, "MiB"):
             self.dataset("A\n1")
-        with patch("datamind.csv_analysis.MAX_ROWS", 1), self.assertRaisesRegex(CsvError, "行"):
+        with patch("datamind.tools.csv_analysis.MAX_ROWS", 1), self.assertRaisesRegex(CsvError, "行"):
             self.dataset("A\n1\n2")
 
     def test_filters_match_text_and_combine_with_and(self):

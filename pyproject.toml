@@ -1,0 +1,43 @@
+[project]
+name = "datamind"
+version = "1.1.0"
+description = "DataMind：基于 DeepSeek 工具调用与 MCP 的 CSV 多轮数据分析助手"
+readme = "README.md"
+requires-python = ">=3.12"
+# 运行依赖与 requirements.txt 保持一致（requirements.txt 用于锁定精确版本）。
+dependencies = [
+    "openai>=2.54",
+    "python-dotenv>=1.2",
+    "httpx>=0.29",
+    "pydantic>=2.14",
+    "pandas>=2.3",
+    "mcp>=1.30",
+    "fastapi>=0.168",
+    "sse-starlette>=4.0",
+    "uvicorn>=0.58",
+]
+
+[project.optional-dependencies]
+dev = ["ruff>=0.8"]
+
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+# 仅包含下方列出的演示资源，避免把其他本地数据带入安装包。
+include-package-data = false
+
+[tool.setuptools.packages.find]
+include = ["datamind", "datamind.*", "examples"]
+namespaces = false
+
+[tool.setuptools.package-data]
+examples = ["sales.csv", "web/index.html", "web/app.css", "web/app.js"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

@@ -3,21 +3,20 @@
 import argparse
 import asyncio
 import json
-import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from functools import partial
 
 import httpx
-from dotenv import load_dotenv
-from openai import APIError, AsyncOpenAI
+from openai import APIError
 
-from datamind.agent_tools import AggregateArgs
-from datamind.chat import chat_turn, stream_reply
-from datamind.mcp_client import McpStartupError, open_csv_mcp
-from datamind.memory import SessionMemory
-from datamind.messages import add_message, new_history
-from datamind.trace import Trace
-from examples.demo_tools import event, tool_delta
+from datamind.agent.chat import chat_turn, stream_reply
+from datamind.agent.trace import Trace
+from datamind.config import create_client, load_model_config
+from datamind.conversation.memory import SessionMemory
+from datamind.conversation.messages import add_message, new_history
+from datamind.demo.fake_stream import event, tool_delta
+from datamind.mcp.client import McpStartupError, open_csv_mcp
+from datamind.tools.registry import AggregateArgs
 
 from .grading import DATA, check_answer, check_evidence, load_cases
 from .replay import answer_from_tools
@@ -109,7 +108,7 @@ def report(result, mode, model):
         if before and after is not None:
             result["prompt_reduction"] = 1 - after / before
             print(f"本次追问累计输入 Token 减少 {result['prompt_reduction']:.1%}")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     result.update(mode=mode, model=model, timestamp=now.isoformat())
     path = REPORT_DIR / f"context-{mode}-{now:%Y%m%dT%H%M%S%fZ}.json"
     path.parent.mkdir(exist_ok=True)
@@ -120,21 +119,18 @@ def report(result, mode, model):
 
 async def run(live=False):
     if live:
-        load_dotenv(DATA.parent / ".env")
-        key = os.getenv("DEEPSEEK_API_KEY", "").strip()
-        if not key:
+        config = load_model_config()
+        if config is None:
             raise SystemExit("在线对照需配置 DEEPSEEK_API_KEY。")
-        model = os.getenv("DEEPSEEK_MODEL", "").strip() or "deepseek-flash"
-        url, transport = "https://api.deepseek.com", None
+        model, transport = config.model, None
         print(f"DeepSeek 对照，两组合计最多 {2 * MAX_REQUESTS} 次请求，可能产生费用。")
     else:
-        key, model, url = "offline", "replay", "https://example.invalid"
+        config, model = None, "replay"
         transport = httpx.MockTransport(replay)
         print("离线对照，预设工具选择，实际调用 MCP。仅报告本地估算。")
     async with (
         open_csv_mcp(DATA / "orders.csv") as registry,
-        AsyncOpenAI(api_key=key, base_url=url, max_retries=0, timeout=60,
-                    http_client=httpx.AsyncClient(transport=transport, follow_redirects=False)) as client,
+        create_client(config, transport=transport) as client,
     ):
         csv_tools = {name: registry[name] for name in ("inspect_csv", "aggregate_csv")}
         result = await compare(client, model, csv_tools)

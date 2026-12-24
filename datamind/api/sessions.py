@@ -1,11 +1,15 @@
-"""API 的进程内会话。只在同一事件循环上使用，切换数据集时重新启动服务。"""
+"""API 的进程内会话。只在同一事件循环上使用，切换数据集时重新启动服务。
+
+会话保存在当前进程内存中，只支持单个 worker（uvicorn 默认）。使用 --workers N
+时不同请求会落到不同进程，会话会"随机丢失"；需要多进程时应把 SessionStore 换成共享存储。
+"""
 
 from dataclasses import dataclass, field
 from secrets import token_urlsafe
 from time import monotonic
 
-from .memory import SessionMemory
-from .messages import new_history
+from datamind.conversation.memory import SessionMemory
+from datamind.conversation.messages import new_history
 
 MAX_SESSIONS = 64
 MAX_TURNS = 50

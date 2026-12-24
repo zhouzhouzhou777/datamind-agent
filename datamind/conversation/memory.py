@@ -3,7 +3,8 @@
 import json
 from dataclasses import dataclass, field
 
-from .agent_tools import AggregateArgs
+from datamind.tools.errors import is_error
+from datamind.tools.registry import AggregateArgs
 
 MAX_QUERY_CHARS = 1024
 
@@ -52,7 +53,7 @@ class TurnMemory:
         """只从本轮已复算的聚合调用提取查询条件，不解析模型回答。"""
         for item in self.evidence:
             query = item.aggregate_query()
-            if query is None or item.result.startswith("错误："):
+            if query is None or is_error(item.result):
                 continue
             try:
                 result = json.loads(item.result)

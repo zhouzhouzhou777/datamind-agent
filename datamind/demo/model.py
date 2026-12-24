@@ -1,12 +1,18 @@
-"""网页离线演示。只模拟模型决策和出字节奏，销售数字全部来自 MCP。"""
+"""网页离线演示。只模拟模型决策和出字节奏，销售数字全部来自 MCP。
+
+放在 datamind 包内，是因为 DATAMIND_MODE=demo 的 HTTP 服务要用它；
+包不能反过来依赖 examples/。
+"""
 
 import asyncio
 import json
 
 import httpx
 
-from datamind.structured import FORMAT
-from .demo_tools import event, tool_delta
+from datamind.conversation.structured import FORMAT
+from datamind.tools.errors import is_error
+
+from .fake_stream import event, tool_delta
 
 # 第一题重置筛选，追问只改动一项条件。
 QUESTIONS = {
@@ -61,7 +67,7 @@ def respond(request):
     latest = max(i for i, m in enumerate(messages) if m["role"] == "user")
     query = query_for(messages[latest]["content"])
     results = {m["tool_call_id"]: m["content"] for m in messages[latest + 1:] if m["role"] == "tool"}
-    if any(text.startswith("错误：") for text in results.values()):
+    if any(is_error(text) for text in results.values()):
         raise RuntimeError("演示工具执行失败。")
     if not results:
         chunks = [tool_delta(0, "{}", "profile", name="inspect_csv"), event({}, "tool_calls")]

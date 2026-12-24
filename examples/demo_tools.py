@@ -6,30 +6,9 @@ import json
 import httpx
 from openai import AsyncOpenAI
 
-from datamind.chat import stream_reply
-from datamind.messages import add_message, new_history
-
-
-def event(delta, finish_reason=None):
-    """生成一个 SSE 事件，空行表示这个事件结束。"""
-    chunk = {
-        "id": "chatcmpl-test",
-        "object": "chat.completion.chunk",
-        "created": 1,
-        "model": "test-model",
-        "choices": [{"index": 0, "delta": delta, "finish_reason": finish_reason}],
-    }
-    return "data: " + json.dumps(chunk, ensure_ascii=False) + "\n\n"
-
-
-def tool_delta(index, arguments, call_id=None, *, name="calculate_sum"):
-    """首个分片带调用 ID 和函数名，后续分片只带序号和参数片段。"""
-    call = {"index": index, "function": {"arguments": arguments}}
-    if call_id is not None:
-        call["id"] = call_id
-        call["type"] = "function"
-        call["function"]["name"] = name
-    return event({"tool_calls": [call]})
+from datamind.agent.chat import stream_reply
+from datamind.conversation.messages import add_message, new_history
+from datamind.demo.fake_stream import event, tool_delta  # noqa: F401  保留旧的导入路径
 
 
 async def run_demo(repeat=False):

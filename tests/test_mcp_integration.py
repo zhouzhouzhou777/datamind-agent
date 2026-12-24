@@ -8,9 +8,9 @@ from io import StringIO
 from pathlib import Path
 from unittest.mock import patch
 
-from datamind.agent_tools import REGISTRY, execute_tool, tool_definitions
-from datamind.chat import run_tools
-from datamind.mcp_client import open_csv_mcp
+from datamind.agent.chat import run_tools
+from datamind.mcp.client import open_csv_mcp
+from datamind.tools.registry import REGISTRY, execute_tool, tool_definitions
 from examples.demo_csv import demo
 
 
@@ -20,7 +20,7 @@ def call(call_id, name, **args):
 
 class McpIntegrationTests(unittest.IsolatedAsyncioTestCase):
     # 禁止主进程直接执行 CSV 统计，确保请求实际经过 MCP。
-    @patch("datamind.csv_analysis.CsvDataset.aggregate_csv", side_effect=AssertionError)
+    @patch("datamind.tools.csv_analysis.CsvDataset.aggregate_csv", side_effect=AssertionError)
     async def test_discovery_and_mixed_calls_use_the_server_snapshot(self, local_csv):
         original = REGISTRY.copy()
         folder = tempfile.TemporaryDirectory()

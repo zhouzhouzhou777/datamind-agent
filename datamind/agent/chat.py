@@ -2,14 +2,17 @@
 
 import asyncio
 import json
+import logging
 import math
 from contextlib import aclosing
 from dataclasses import dataclass
 
-from .agent_tools import MAX_CONCURRENCY, REGISTRY, TOOLS, RemoteTool, execute_tool, tool_definitions
-from .context import DEFAULT_CONTEXT_BUDGET, fit_context
-from .memory import TurnMemory
-from .messages import add_message
+from datamind.conversation.context import DEFAULT_CONTEXT_BUDGET, fit_context
+from datamind.conversation.memory import TurnMemory
+from datamind.conversation.messages import add_message
+from datamind.tools.errors import is_error, tool_error
+from datamind.tools.registry import MAX_CONCURRENCY, REGISTRY, TOOLS, RemoteTool, execute_tool, tool_definitions
+
 from .reflection import REPAIR_STEPS, Issue, ReflectionError, review
 from .trace import Trace
 
@@ -17,6 +20,27 @@ MAX_STEPS = 5
 MAX_CALLS_PER_STEP = 8
 TOOL_TIMEOUT = 10.0
 RETRY_DELAY = 0.1
+
+logger = logging.getLogger(__name__)
+
+# 会话内的 registry 不变，缓存工具说明，避免每个问题都重新生成 JSON Schema。
+# 用“工具名 + 条目对象 id”做指纹，registry 被修改时会自动重新生成。
+_DEFINITIONS_CACHE = {}
+_CACHE_LIMIT = 32
+
+
+def cached_definitions(registry):
+    if registry is REGISTRY:
+        return TOOLS
+    fingerprint = tuple((name, id(entry)) for name, entry in registry.items())
+    cached = _DEFINITIONS_CACHE.get(id(registry))
+    if cached is not None and cached[0] is registry and cached[1] == fingerprint:
+        return cached[2]
+    tools = tool_definitions(registry)
+    _DEFINITIONS_CACHE[id(registry)] = (registry, fingerprint, tools)
+    while len(_DEFINITIONS_CACHE) > _CACHE_LIMIT:
+        _DEFINITIONS_CACHE.pop(next(iter(_DEFINITIONS_CACHE)))
+    return tools
 
 
 @dataclass(frozen=True)
@@ -91,17 +115,18 @@ async def run_tools(
                             execute_tool(name, function["arguments"], registry=registry),
                             timeout=timeout,
                         )
-                        event.status = "工具报错" if result.startswith("错误：") else "成功"
+                        event.status = "工具报错" if is_error(result) else "成功"
                     except (TimeoutError, ConnectionError) as exc:
                         reason = "超时" if isinstance(exc, TimeoutError) else "连接异常"
                         if attempt < attempts:
                             event.status = f"{reason}，待重试"
                             continue
                         event.status = reason
-                        result = f"错误：工具执行{reason}，请勿假设已获得结果。"
+                        result = tool_error(f"工具执行{reason}，请勿假设已获得结果。")
                     except Exception:
+                        logger.exception("工具 %s 执行异常", name)
                         event.status = "执行异常"
-                        result = "错误：工具执行失败，请检查参数或说明缺少的数据。"
+                        result = tool_error("工具执行失败，请检查参数或说明缺少的数据。")
                     break
         return {"role": "tool", "tool_call_id": call["id"], "content": result}
 
@@ -122,9 +147,9 @@ async def stream_reply(
         final_only = True
         turn = turn if turn is not None else TurnMemory()
         original = request[-1]["content"]
-    tools = TOOLS if registry is REGISTRY else tool_definitions(registry)
+    tools = cached_definitions(registry)
     trace = trace if trace is not None else Trace()
-    previous_batch = None
+    seen_batches = set()
     repairing = False
     limit = max_steps
 
@@ -199,11 +224,11 @@ async def stream_reply(
             if "" in ids or len(ids) != len(calls) or any(not c["function"]["name"] for c in calls):
                 raise RuntimeError("工具调用缺少名称或调用 ID，或 ID 重复。")
 
-            batch = sorted(call_signature(call) for call in calls)
-            if batch == previous_batch:
+            batch = tuple(sorted(call_signature(call) for call in calls))
+            if batch in seen_batches:
                 event.status = "重复调用"
-                raise RuntimeError("连续两轮工具和参数完全相同，已停止重复调用。")
-            previous_batch = batch
+                raise RuntimeError("工具和参数与本轮之前的请求完全相同，已停止重复调用。")
+            seen_batches.add(batch)
             event.status = f"请求 {len(calls)} 个工具"
 
         # 先保存模型发出的整批调用，然后为每个 id 追加一条执行结果。
@@ -216,7 +241,7 @@ async def stream_reply(
         results = await run_tools(calls, registry=registry, trace=trace, step=step)
         if include_tools:
             for slot, (name, result) in enumerate(zip(names, results, strict=True), 1):
-                status = "failed" if result["content"].startswith("错误：") else "completed"
+                status = "failed" if is_error(result["content"]) else "completed"
                 yield ToolUpdate(step, slot, name, status)
         if turn is not None:
             turn.record_batch(step, calls, results)

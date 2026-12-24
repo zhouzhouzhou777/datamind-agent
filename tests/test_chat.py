@@ -1,7 +1,6 @@
 """让可控的回复函数替代网络，检查每一轮真正传递和保存的消息。"""
 
 import json
-import os
 import unittest
 from contextlib import redirect_stdout
 from io import StringIO
@@ -10,9 +9,10 @@ from unittest.mock import Mock, patch
 import httpx
 from openai import AsyncOpenAI
 
-from datamind.chat import chat_turn
-from datamind.messages import new_history
-from examples.demo_tools import event
+from datamind.agent.chat import chat_turn
+from datamind.config import ModelConfig
+from datamind.conversation.messages import new_history
+from datamind.demo.fake_stream import event
 from main import interactive, main
 
 
@@ -36,9 +36,8 @@ class ChatTests(unittest.IsolatedAsyncioTestCase):
         output = StringIO()
         with (
             patch("sys.argv", ["main.py"]),
-            patch("main.load_dotenv"),
-            patch.dict(os.environ, {"DEEPSEEK_API_KEY": "offline"}),
-            patch("main.AsyncOpenAI", return_value=client) as factory,
+            patch("main.load_model_config", return_value=ModelConfig("offline", "deepseek-flash")),
+            patch("main.create_client", return_value=client) as factory,
             patch("builtins.input", side_effect=["第一轮", "/trace", "第二轮", "/trace", "/clear", "/trace", "/exit"]),
             redirect_stdout(output),
         ):

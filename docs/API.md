@@ -59,9 +59,9 @@ data: {"text":"5月销售"}
 
 ## 从请求到提交
 
-1. [claim_session()](../datamind/api.py) 在打开事件流前占用会话。[请求级依赖](https://fastapi.tiangolo.com/tutorial/dependencies/dependencies-with-yield/)在整个响应结束后释放占用。同一会话的重复提问和删除会立即被拒绝，其他会话可以继续。
-2. [stream_turn()](../datamind/chat.py) 把上次已确认的查询条件和新问题交给 `stream_reply()`。后者按预算整理上下文、调用模型和 MCP，产出工具进度与文本。
-3. [events()](../datamind/api.py) 将输出编码为 JSON 事件。[sse-starlette](https://github.com/sysid/sse-starlette) 负责发送、心跳和断线监听。流中止时，生成器逐层关闭，未完成的问答不提交。已经开始的同步统计可能继续运行，已经发出的付费请求也可能产生费用。
+1. [claim_session()](../datamind/api/routes.py) 在打开事件流前占用会话。[请求级依赖](https://fastapi.tiangolo.com/tutorial/dependencies/dependencies-with-yield/)在整个响应结束后释放占用。同一会话的重复提问和删除会立即被拒绝，其他会话可以继续。
+2. [stream_turn()](../datamind/agent/chat.py) 把上次已确认的查询条件和新问题交给 `stream_reply()`。后者按预算整理上下文、调用模型和 MCP，产出工具进度与文本。
+3. [events()](../datamind/api/routes.py) 将输出编码为 JSON 事件。[sse-starlette](https://github.com/sysid/sse-starlette) 负责发送、心跳和断线监听。流中止时，生成器逐层关闭，未完成的问答不提交。已经开始的同步统计可能继续运行，已经发出的付费请求也可能产生费用。
 
 ## 在线模式与边界
 

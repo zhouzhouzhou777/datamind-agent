@@ -5,8 +5,8 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from datamind.agent_tools import REGISTRY, ToolArgs
-from datamind.chat import run_tools
+from datamind.agent.chat import run_tools
+from datamind.tools.registry import REGISTRY, ToolArgs
 
 
 def call(i, name="query"):

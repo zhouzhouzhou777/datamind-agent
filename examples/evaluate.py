@@ -9,12 +9,13 @@ from pathlib import Path
 import httpx
 from openai import APIError, AsyncOpenAI
 
-from datamind.chat import chat_turn, stream_reply
-from datamind.mcp_client import open_csv_mcp
-from datamind.memory import SessionMemory
-from datamind.messages import new_history
-from datamind.trace import Trace
-from examples.demo_tools import event, tool_delta
+from datamind.agent.chat import chat_turn, stream_reply
+from datamind.agent.trace import Trace
+from datamind.conversation.memory import SessionMemory
+from datamind.conversation.messages import new_history
+from datamind.demo.fake_stream import event, tool_delta
+from datamind.mcp.client import open_csv_mcp
+from datamind.tools.errors import is_error
 
 CASES = (
     ("5月销售额合计多少？哪个城市最高，销售额和占比分别是多少？",
@@ -145,7 +146,7 @@ def replay_response(request):
         # 真实请求中模型可能在发起工具调用前先输出说明，评分时应与最终答案分开。
         body = event({"content": "我会先检查 CSV 结构，再聚合数据。"})
         body += tool_delta(0, "{}", "profile", name="inspect_csv") + event({}, "tool_calls")
-    elif any(value.startswith("错误：") for value in results.values()):
+    elif any(is_error(value) for value in results.values()):
         body = event({"content": "工具未能完成统计。"}, "stop")
     elif "cities" not in results:
         body = replay_queries(messages[last_user]["content"])

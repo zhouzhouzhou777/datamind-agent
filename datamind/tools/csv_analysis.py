@@ -8,6 +8,8 @@ from statistics import fmean
 
 import pandas as pd
 
+from .errors import CSV_ERROR_MESSAGES
+
 MAX_BYTES = 5 * 1024 * 1024
 MAX_ROWS = 50_000
 MAX_COLUMNS = 50
@@ -17,6 +19,15 @@ REFERENCE = {"sum": math.fsum, "mean": fmean, "min": min, "max": max}
 
 class CsvError(ValueError):
     """可以直接展示给用户或模型的错误，不包含文件路径和单元格原文。"""
+
+    def __init__(self, message, *, code=None):
+        super().__init__(message)
+        self.code = code
+
+    @classmethod
+    def known(cls, code):
+        """按错误码抛出可被核验识别的业务错误，文案来自 errors.CSV_ERROR_MESSAGES。"""
+        return cls(CSV_ERROR_MESSAGES[code], code=code)
 
 
 def load_csv(path):
@@ -57,8 +68,11 @@ def load_csv(path):
     return CsvDataset(pd.DataFrame(rows, columns=columns, dtype="string"))
 
 
-def checked_value(series, operation):
-    """Pandas 计算后，用原始非空值和 Python 标准库逐组复算。"""
+def checked_value(series, operation, numeric=None):
+    """Pandas 计算后，用原始非空值和 Python 标准库逐组复算。
+
+    numeric 是整列预先解析好的数值版本（按行索引对齐），传入时不再重复解析文本。
+    """
     raw = series.dropna()
     if operation == "count":
         value = int(series.count())
@@ -68,7 +82,7 @@ def checked_value(series, operation):
     elif raw.empty:
         return None
     else:
-        numbers = pd.to_numeric(raw, errors="coerce")
+        numbers = numeric.loc[raw.index] if numeric is not None else pd.to_numeric(raw, errors="coerce")
         if numbers.isna().any() or not all(math.isfinite(x) for x in numbers):
             raise CsvError("目标列含非数字或非有限值，请检查列名或缩小筛选范围。")
         if any(abs(float(x)) >= 2**53 for x in numbers):
@@ -84,6 +98,15 @@ def checked_value(series, operation):
 class CsvDataset:
     def __init__(self, frame):
         self.frame = frame
+        self._numeric = {}              # 列名 → 数值版本，数据集只读，首次使用时解析一次
+
+    def numeric(self, column):
+        """整列的数值解析结果，无法解析的单元格为 NaN。多线程重复计算也只会得到同样的值。"""
+        values = self._numeric.get(column)
+        if values is None:
+            values = pd.to_numeric(self.frame[column], errors="coerce")
+            self._numeric[column] = values
+        return values
 
     def inspect_csv(self):
         """查看当前 CSV 的行数、列名、推断类型、缺失和去重数量，不返回原始数据行。"""
@@ -94,7 +117,7 @@ class CsvDataset:
             if valid.empty:
                 kind = "空列"
             else:
-                numbers = pd.to_numeric(valid, errors="coerce")
+                numbers = self.numeric(name).loc[valid.index]
                 if numbers.notna().all() and all(math.isfinite(x) for x in numbers):
                     kind = "数值"
             columns.append({
@@ -117,9 +140,9 @@ class CsvDataset:
         for name, value in filters.items():
             data = data[data[name] == value]
         if data.empty:
-            raise CsvError("没有符合条件的数据，请核对筛选条件，不能按 0 计算。")
+            raise CsvError.known("no_match")
         if operation != "count" and not data[column].notna().any():
-            raise CsvError("匹配行的目标列全部为空，无法计算。")
+            raise CsvError.known("all_missing")
 
         if group_by is None:
             groups = [(None, data)]
@@ -130,11 +153,12 @@ class CsvDataset:
             groups = data.groupby(group_by, dropna=False, sort=False)
 
         results = []
+        numeric = self.numeric(column) if operation != "count" else None
         for label, group in groups:
             series = group[column]
             results.append({
                 "group": None if pd.isna(label) else label,
-                "value": checked_value(series, operation),
+                "value": checked_value(series, operation, numeric),
                 "valid_rows": int(series.count()),
             })
         results.sort(key=lambda row: (row["value"] is None, -(row["value"] or 0)))
